@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Medad Bahri Business Tracker</title><link rel="stylesheet" href="style.css"></head><body>
+<main id="login" hidden><form id="loginForm">
+  <h1>Medad Bahri</h1><p>Sign in to the business tracker</p>
+  <label>Email<input name="email" type="email" autocomplete="username" required></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <p class="err" id="loginErr" role="alert"></p><button class="primary">Sign in</button>
+</form></main>
+<div id="app" hidden>
+  <header><div><h1>Medad Bahri Business Tracker</h1><span id="who"></span></div>
+    <nav><button id="pwBtn">Change password</button><button id="outBtn">Sign out</button></nav></header>
+  <main>
+    <p id="banner" class="err" role="alert"></p>
+    <section class="bar">
+      <button id="newBtn" class="primary">New inquiry</button>
+      <select id="fCode" aria-label="Sales code"></select>
+      <select id="fMonth" aria-label="Month"></select>
+      <select id="fBasis" aria-label="Month is based on"></select>
+      <input id="fText" type="search" placeholder="Search client, vessel, number" aria-label="Search jobs">
+      <span class="grow"></span>
+      <button id="importBtn">Import CSV</button><button id="exportBtn">Export CSV</button>
+      <input id="file" type="file" accept=".csv" hidden>
+    </section>
+    <section id="cards"></section>
+    <section class="two"><div><h2 id="chartTitle"></h2><div id="chart"></div></div><dl id="stats"></dl></section>
+    <section><div class="listhead"><h2 id="listTitle"></h2><button id="clearBtn" hidden>Show all jobs</button></div>
+      <div id="list"></div></section>
+  </main></div>
+<dialog id="jobDlg"><form id="jobForm" novalidate></form></dialog>
+<dialog id="pwDlg"><form id="pwForm"><h2>Change password</h2>
+  <label>New password<input name="pw" type="password" minlength="10" autocomplete="new-password" required></label>
+  <p class="err" id="pwErr" role="alert"></p>
+  <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save password</button></div></form></dialog>
+<script src="config.js"></script><script src="supabase.js"></script><script src="app.js"></script></body></html>
