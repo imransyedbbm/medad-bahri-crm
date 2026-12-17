@@ -26,9 +26,10 @@
     <section id="reports"><button data-report="weekly"><b>Weekly summary</b><small>Print or save as PDF</small></button><button data-report="monthly"><b>Monthly summary</b><small>Print or save as PDF</small></button><button data-report="stock"><b>Stock analysis</b><small>Plan what to hold</small></button></section>
     <section class="two"><div><h2 id="chartTitle"></h2><div id="chart"></div></div><dl id="stats"></dl></section>
     <section id="targets"></section>
-    <section><div class="listhead"><h2 id="listTitle"></h2><button id="clearBtn" hidden>Show all jobs</button></div>
+    <section><div class="listhead"><h2 id="listTitle"></h2></div>
       <div id="list"></div></section>
   </main></div>
+<dialog id="boxDlg"><div class="repbar"><div id="boxHead"></div><span class="grow"></span><button data-close>Close</button></div><div id="boxTabs"></div><div id="boxBody"></div></dialog>
 <dialog id="jobDlg"><form id="jobForm" novalidate></form></dialog>
 <dialog id="repDlg"><div class="repbar"><div id="repTools"></div><span class="grow"></span><button id="printBtn" class="primary">Print or save as PDF</button><button data-close>Close</button></div><article id="repBody" class="rep"></article></dialog>
 <article id="printArea" class="rep"></article>

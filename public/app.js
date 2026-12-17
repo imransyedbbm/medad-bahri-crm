@@ -24,7 +24,7 @@ Object.assign(LABEL, { lost_date: "Lost on", job_no: "Inquiry no." });
 const RENEW = FIELDS.Renewals.map(f => f[0]);
 const COLS = [...ALL.map(f => f[0]), "lost", "lost_reason", "notes"];
 
-let db, me, codes = [], jobs = [], picked = null, loaded = false, loadErr = false, targets = [];
+let db, me, codes = [], jobs = [], box = null, loaded = false, loadErr = false, targets = [];
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const today = () => iso(new Date());
@@ -74,8 +74,8 @@ function alerts(j) {
 
 // Clears everything on screen so the next person on this device never sees it.
 function wipe() {
-  jobs = []; targets = []; me = null; picked = null; loaded = false; loadErr = false;
-  for (const id of ["cards","chart","stats","list","jobForm","who","listTitle","chartTitle","banner","targets","repBody","printArea","repTools","tgtRows"]) $(id).innerHTML = "";
+  jobs = []; targets = []; me = null; box = null; loaded = false; loadErr = false;
+  for (const id of ["cards","chart","stats","list","jobForm","who","listTitle","chartTitle","banner","targets","boxHead","boxTabs","boxBody","repBody","printArea","repTools","tgtRows"]) $(id).innerHTML = "";
   $("fText").value = "";
 }
 
@@ -110,7 +110,7 @@ function draw() {
   $("fMonth").value = keep;
 
   const set = scope();
-  const card = (k, name, list, cls="") => `<button class="card ${cls}" data-pick="${k}" aria-pressed="${picked===String(k)}"><span>${name}</span><b>${list.length}</b><small>${sar(total(list))}</small></button>`;
+  const card = (k, name, list, cls="") => `<button class="card ${cls}" data-pick="${k}" aria-haspopup="dialog"><span>${name}</span><b>${list.length}</b><small>${sar(total(list))}</small></button>`;
   $("cards").innerHTML = STAGES.map((s,i) => card(i, s, set.filter(j => j.stage >= i))).join("") +
     card("won","Won",set.filter(won),"won") + card("lost","Lost",set.filter(j => j.lost),"lost");
   drawTargets();
@@ -125,17 +125,35 @@ function draw() {
   const st = (a,b,c="") => `<div><dt>${a}</dt><dd>${b} <small>${c}</small></dd></div>`;
   $("stats").innerHTML = st("Open quotations", sar(total(open)), count(open.length, "job")) + st("Win rate", pct(w,w+l), `${w} of ${w+l} decided`) +
     st("Conversion rate", pct(w,quoted.length), `${w} of ${quoted.length} quoted`) + st("Unpaid invoices", sar(sum(unpaid, billed)), count(unpaid.length, "job")) + st("Overdue payments", sar(sum(late, billed)), count(late.length, "job")) +
-    `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-pressed="${picked==="alerts"}">${count(al.length, "job")}</button></dd></div>`;
+    `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-haspopup="dialog">${count(al.length, "job")}</button></dd></div>`;
 
-  const list = picked === null ? set : set.filter(PICK[picked] || (j => j.stage >= +picked));
-  const title = picked === null ? "All jobs" : { won:"Won jobs", lost:"Lost jobs", alerts:"Jobs needing attention" }[picked] || "Jobs that reached " + STAGES[picked];
-  $("listTitle").textContent = `${title} (${list.length})`;
-  $("clearBtn").hidden = picked === null;
+  if ($("boxDlg").open) drawBox();
+  const list = set;
+  $("listTitle").textContent = `All jobs (${list.length})`;
   $("list").innerHTML = !list.length ? `<p class="empty">${jobs.length ? "No jobs match these filters." : "No jobs yet. Use New inquiry to add the first one."}</p>` :
     `<table><thead><tr><th>Client</th><th>Vessel and port</th><th>Equipment</th><th>Sales code</th><th>Inquiry date</th><th>Stage</th><th class="num">Value</th></tr></thead><tbody>` +
     list.map(j => `<tr><td><button data-job="${j.id}">${esc(j.client)}</button><small>${esc(j.job_no)}</small></td><td>${esc(j.vessel)}<small>${esc(j.port)}</small></td>
       <td>${esc(j.equipment)}<small>${esc(j.product)}${j.quantity ? " × " + esc(j.quantity) : ""}</small></td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
       <td>${STAGES[j.stage]}${j.lost ? ` <span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}${alerts(j).map(a => `<span class="flag">${a}</span>`).join("")}</td><td class="num">${sar(j.value_sar)}</td></tr>`).join("") + "</tbody></table>";
+}
+
+// ---------- Pop-up list behind each box ----------
+const BOX_TITLE = ["Inquiries received","Quotations submitted","POs received","Jobs delivered","Jobs installed","Jobs completed","Jobs invoiced","Payments collected"];
+const BOX_DATE = ["Inquiry date","Quoted on","PO date","Delivered on","Installed on","Completed on","Invoiced on","Paid on"];
+function openBox(k) { box = { k, now: false }; drawBox(); if (!$("boxDlg").open) $("boxDlg").showModal(); $("boxDlg").scrollTop = 0; }
+function drawBox() {
+  const { k, now } = box, n = PICK[k] ? -1 : +k, set = scope();
+  const all = set.filter(PICK[k] || (j => j.stage >= n)), here = set.filter(j => j.stage === n && !j.lost), list = now ? here : all;
+  const title = { won: "Orders won", lost: "Jobs lost", alerts: "Jobs needing attention" }[k] || (now ? `Now at ${STAGES[n]}` : BOX_TITLE[n]);
+  const key = { won: "po_date", lost: "lost_date" }[k] || STAGE_DATE[n], head = { won: "PO date", lost: "Lost on", alerts: "What is due" }[k] || BOX_DATE[n];
+  const filters = [$("fCode").value && codeName($("fCode").value), $("fMonth").value && `${monthName($("fMonth").value)} ${$("fBasis").selectedOptions[0].textContent}`, $("fText").value.trim() && `search "${$("fText").value.trim()}"`].filter(Boolean);
+  $("boxHead").innerHTML = `<h2>${title}: ${count(list.length, "job")}, ${sar(total(list))}</h2>` + (filters.length ? `<p class="hint">Filtered by ${esc(filters.join(", "))}</p>` : "");
+  $("boxTabs").innerHTML = n < 0 ? "" : `<button data-now="" aria-pressed="${!now}">All that reached this stage (${all.length})</button><button data-now="1" aria-pressed="${now}">At this stage now (${here.length})</button>`;
+  $("boxBody").innerHTML = !list.length ? `<p class="empty">No jobs to show.</p>` :
+    `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Port</th><th>Equipment</th><th class="num">Value</th><th>Current stage</th><th>${head}</th></tr></thead><tbody>` + list.map(j =>
+    `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", esc(j.sales_code)], ["Port", esc(j.port)], ["Equipment", esc(j.equipment)], ["Value", sar(j.value_sar)],
+      ["Current stage", STAGES[j.stage] + (j.lost ? ` <span class="isLost">(Lost: ${esc(j.lost_reason)})</span>` : "")], [head, k === "alerts" ? alerts(j).map(a => `<span class="flag">${a}</span>`).join("") : `<span class="nowrap">${nice(j[key])}</span>`]]
+      .map(([l, v]) => `<td data-l="${l}"${l === "Value" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
 }
 
 // ---------- Monthly targets ----------
@@ -415,10 +433,12 @@ function init() {
   $("file").onchange = async e => { const f = e.target.files[0]; if (f) await importCsv(f); e.target.value = ""; };
   for (const id of ["fCode","fMonth"]) $(id).onchange = draw;
   $("fBasis").onchange = () => { $("fMonth").value = ""; draw(); };
-  $("fText").oninput = draw; $("clearBtn").onclick = () => { picked = null; draw(); };
+  $("fText").oninput = draw;
   document.addEventListener("click", e => {
     const p = e.target.closest("[data-pick]"), j = e.target.closest("[data-job]");
-    if (p) { const k = p.dataset.pick; picked = picked === k ? null : k; draw(); document.querySelector(`[data-pick="${k}"]`)?.focus(); }
+    const tab = e.target.closest("[data-now]");
+    if (p) openBox(p.dataset.pick);
+    if (tab) { box.now = !!tab.dataset.now; drawBox(); document.querySelector(`[data-now="${tab.dataset.now}"]`).focus(); }
     if (j) openJob(jobs.find(x => x.id === j.dataset.job));
     if (e.target.closest("[data-close]")) e.target.closest("dialog").close();
   });
