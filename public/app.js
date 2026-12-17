@@ -4,14 +4,14 @@ const STAGES = ["Inquiry","Quotation","PO received","Delivery","Installation","C
 const STAGE_DATE = ["inquiry_date","quote_date","po_date","delivery_date","installation_date","completed_date","invoice_date","payment_date"];
 // Edit these three lists to change the suggestions in the form.
 const PORTS = ["Jeddah","Dammam","Yanbu","Jubail","Ras Tanura","Jizan","King Abdullah Port"];
-const EQUIPMENT = ["GMDSS","Radar","ECDIS","VDR / S-VDR","AIS","Gyro compass","Autopilot","Echo sounder","Satcom","VHF / MF-HF radio","BNWAS","CCTV","Service / survey"];
+const EQUIPMENT = ["GMDSS","Radar","ECDIS","VDR / S-VDR","AIS","Gyro compass","Autopilot","Echo sounder","Satcom","VHF / MF-HF radio","BNWAS","CCTV","Service / survey","Others"];
 const REASONS = ["Price","Competitor","Timing","No response","Cancelled by client","Other"];
 // name, label, type, width
 const FIELDS = {
   "Job": [["sales_code","Sales code","code"],["job_no","Inquiry no."],["inquiry_date","Inquiry date","step"],["value_sar","Value (SAR)","number"],
     ["client","Client *","text","wide"],["vessel","Vessel"],["port","Port","text","",PORTS],
     ["contact_name","Contact name","text","wide"],["contact_phone","Contact phone","text","wide"],
-    ["equipment","Equipment","text","",EQUIPMENT],["product","Product / model","text","wide"],["quantity","Quantity","number"]],
+    ["equipment","Equipment","select","",EQUIPMENT],["product","Product / model","text","wide"],["quantity","Quantity","number"]],
   "Quotation and PO": [["quote_no","Quotation no."],["quote_date","Quoted on","step"],["quote_valid_until","Valid until","date"],["follow_up_date","Next follow-up","date"],
     ["po_no","Client PO no."],["po_date","PO received on","step"]],
   "Delivery to payment": [["delivery_date","Delivered on","step"],["installation_date","Installed on","step"],["completed_date","Completed on","step"],["invoice_no","Invoice no."],
@@ -214,12 +214,14 @@ function stockReport(cover) {
   const t = today(), d = new Date(); d.setFullYear(d.getFullYear() - 1); const from = iso(d);
   repName = "Medad-Bahri-stock-analysis-" + t;
   const goods = repJobs().filter(j => !j.lost && j.equipment !== "Service / survey"), sold = goods.filter(won);
-  const usable = j => (j.product || "").trim() && Number(j.quantity) > 0;
+  const usable = j => (j.equipment || "").trim() && Number(j.quantity) > 0;
+  // Stock is grouped by Equipment. "Others" is split by product, since it covers unrelated items.
+  const item = j => { const e = j.equipment.trim(), p = (j.product || "").trim(); return (/^others?$/i.test(e) ? "Others" + (p ? ": " + p : "") : e).replace(/\s+/g, " "); };
   const dateWon = j => j.po_date || j.delivery_date || j.installation_date || j.completed_date || j.invoice_date || j.payment_date;
   const first = sold.map(dateWon).sort()[0], months = first ? Math.max(1, Math.min(12, days(first, t) / 30.4)) : 0;
   const by = new Map();
   for (const j of goods.filter(usable)) {
-    const name = j.product.trim().replace(/\s+/g, " "), k = name.toLowerCase(), q = Number(j.quantity);
+    const name = item(j), k = name.toLowerCase(), q = Number(j.quantity);
     const p = by.get(k) || by.set(k, { name, sold: 0, orders: 0, installed: 0, owed: 0, quoted: 0 }).get(k);
     if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders++; } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2) p.owed += q; }
     else if (j.stage === 1) p.quoted += q;
@@ -228,11 +230,11 @@ function stockReport(cover) {
   const rows = [...by.values()].filter(p => p.sold || p.owed || p.quoted).map(p => { const rate = months ? p.sold / months : 0;
     return { ...p, rate, hold: p.owed + Math.ceil(rate * cover - 1e-9), sure: p.orders >= 6 && months >= 6 ? "High" : p.orders >= 3 && months >= 3 ? "Medium" : "Low" }; }).sort((a,b) => b.hold - a.hold || b.sold - a.sold || a.name.localeCompare(b.name));
   const missing = sold.filter(j => !usable(j)).length;
-  return `<h2>Stock analysis</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(t)}. Orders from the last 12 months${months && months < 12 ? `, with ${num(months)} months of orders so far` : ""}.</p>` +
-    (missing ? `<p class="flag">${count(missing, "won job")} left out because the product or quantity is blank.</p>` : "") +
-    table(["Product / model","#Sold","#Installed","#Still to deliver","#In open quotations","#Average per month","#Suggested stock","Confidence"], rows.map(p => [p.name, num(p.sold), num(p.installed), num(p.owed), num(p.quoted), num(p.rate), num(p.hold), p.sure]), "No products to show yet. Fill in Product / model and Quantity on each job.") +
+  return `<h2>Stock analysis</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(t)}. Orders from the last 12 months${months && months < 12 ? `, with ${num(months)} ${num(months) === "1" ? "month" : "months"} of orders so far` : ""}.</p>` +
+    (missing ? `<p class="flag">${count(missing, "won job")} left out because Equipment or Quantity is blank.</p>` : "") +
+    table(["Equipment","#Sold","#Installed","#Still to deliver","#In open quotations","#Average per month","#Suggested stock","Confidence"], rows.map(p => [p.name, num(p.sold), num(p.installed), num(p.owed), num(p.quoted), num(p.rate), num(p.hold), p.sure]), "Nothing to show yet. Choose the Equipment and enter the Quantity on each job.") +
     `<p class="hint">Suggested stock is what you still have to deliver plus ${count(cover, "month")} of average sales, rounded up. It doesn't know what is already on your shelves, so subtract that before ordering. Open quotations are shown but not added.</p>
-     <p class="hint">Confidence is Low until a product has 3 orders over 3 months, and High from 6 orders over 6 months. Service and survey jobs are left out. Use the same product name every time, or one product will show as two.</p>`;
+     <p class="hint">Confidence is Low until an item has 3 orders over 3 months, and High from 6 orders over 6 months. Service and survey jobs are left out. Others is listed by its Product / model name.</p>`;
 }
 
 function printReport() {
@@ -248,6 +250,7 @@ function openJob(j) {
   const input = ([name,label,type="text",cls="",list]) => {
     const v = esc(j[name]);
     if (type === "code") return `<label>${label}<select name="${name}" ${admin() ? "" : "disabled"}>${codes.map(c => `<option value="${c.code}" ${c.code===j.sales_code?"selected":""}>${esc(codeName(c.code))}</option>`).join("")}</select></label>`;
+    if (type === "select") return `<label class="${cls}">${label}<select name="${name}"><option value="">Choose</option>${[...new Set([...list, j[name]].filter(Boolean))].map(x => `<option value="${esc(x)}" ${x === j[name] ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`;
     const attr = type === "step" ? `type="date" max="${today()}"` : type === "number" ? `type="number" min="0" step="any"` : `type="${type}"`;
     return `<label class="${cls}">${label}<input name="${name}" ${attr} value="${v}" ${list ? `list="l_${name}"` : ""}>${list ? `<datalist id="l_${name}">${list.map(x => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
   };
