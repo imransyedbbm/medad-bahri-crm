@@ -231,7 +231,20 @@ function drawTargets() {
   const who = codes.filter(k => admin() ? !c || k.code === c : k.code === me.sales_code);
   const rows = who.map(k => { const t = targets.find(x => x.sales_code === k.code); return { k, goal: t ? Number(t.monthly_sar) : 0, got: total(jobs.filter(j => won(j) && j.sales_code === k.code && (j.po_date || "").startsWith(m))) }; });
   $("targets").innerHTML = `<h2>Orders won against monthly target: ${monthName(m)}, by PO date</h2>` + rows.map(r =>
-    `<div class="goal"><span>${esc(codeName(r.k.code))}</span><div class="track"><i style="width:${r.goal ? Math.min(100, r.got/r.goal*100) : 0}%"></i></div><em>${sar(r.got)}${r.goal ? ` of ${sar(r.goal)} (${Math.round(r.got/r.goal*100)}%)` : ", no target set"}</em></div>`).join("");
+    `<div class="goal"><span>${esc(codeName(r.k.code))}</span><div class="track"><i style="width:${r.goal ? Math.min(100, r.got/r.goal*100) : 0}%"></i></div><em>${sar(r.got)}${r.goal ? ` of ${sar(r.goal)} (${Math.round(r.got/r.goal*100)}%)` : ", no target set"}</em></div>`).join("") + quarterTable(who, m.slice(0,4));
+}
+// Calendar quarters (Q1 = Jan to Mar). Each quarter appears once it has started; its target is 3 x the monthly target.
+function quarterTable(who, year) {
+  const now = today(), upTo = year < now.slice(0,4) ? 4 : year > now.slice(0,4) ? 0 : Math.ceil(now.slice(5,7) / 3);
+  if (!upTo) return "";
+  const qs = Array.from({ length: upTo }, (_, i) => i + 1), running = year === now.slice(0,4);
+  const qOf = j => won(j) && (j.po_date || "").startsWith(year) ? Math.ceil(j.po_date.slice(5,7) / 3) : 0;
+  const rows = who.map(k => ({ name: codeName(k.code), goal: Number(targets.find(t => t.sales_code === k.code)?.monthly_sar || 0) * 3, got: qs.map(q => total(jobs.filter(j => j.sales_code === k.code && qOf(j) === q))) }));
+  if (rows.length > 1) rows.push({ name: "All sales codes", all: true, goal: sum(rows, r => r.goal), got: qs.map((_, i) => sum(rows, r => r.got[i])) });
+  const span = upTo > 1 ? `Q1 to Q${upTo} total` : "", head = [...qs.map(q => `Q${q}${running && q === upTo ? ", so far" : ""}`), ...(span ? [span] : [])];
+  const cell = (label, got, goal) => `<td data-l="${label}"><div class="track"><i style="width:${goal ? Math.min(100, got / goal * 100) : 0}%"></i></div>${sar(got)}<small>${goal ? `of ${sar(goal)} (${Math.round(got / goal * 100)}%)` : "no target set"}</small></td>`;
+  return `<h2 class="quarters">Orders won against quarterly target: ${year}, by PO date</h2><div class="scroll"><table><thead><tr><th>Sales code</th>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>` +
+    rows.map(r => `<tr${r.all ? ' class="sum"' : ""}><td><b>${esc(r.name)}</b></td>${r.got.map((g, i) => cell(head[i], g, r.goal)).join("")}${span ? cell(span, sum(r.got, x => x), r.goal * upTo) : ""}</tr>`).join("") + `</tbody></table></div>`;
 }
 const monthName = m => `${MON[m.slice(5,7)-1]} ${m.slice(0,4)}`;
 function openTargets() {
