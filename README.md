@@ -5,7 +5,7 @@ Everything is done in the browser. Allow about an hour.
 ## 1. Supabase (database and logins)
 1. Create a new project and choose the region (Mumbai is the nearest to you on the list).
 2. Open SQL Editor, paste all of `database/1-schema.sql` and click Run. Run it once only.
-   Then do the same with `database/4-upgrade-reports.sql` and `database/5-upgrade-items.sql`, in that order.
+   Then do the same with `database/4-upgrade-reports.sql`, `database/5-upgrade-items.sql` and `database/6-fix-due-dates.sql`, in that order.
 3. Open the Authentication sign-in settings and turn OFF new user sign-ups.
 4. Set the minimum password length to 10. Then go to Authentication > Users > Add user, create the four logins and tick Auto Confirm User.
    Use a different password for each. Each person should click Change password the first time they sign in.

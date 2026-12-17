@@ -54,7 +54,9 @@ const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const billed = j => Number(j.invoice_amount ?? j.value_sar);
 const sum = (a, f) => a.reduce((s, j) => s + f(j), 0);
 const unpaidJob = j => j.stage === 6 && !j.lost;
-const lateJob = j => unpaidJob(j) && j.invoice_due_date && j.invoice_due_date < today();
+// A payment is owed once a due date is entered, with or without an invoice date, until it is collected.
+const owedJob = j => !j.lost && !j.payment_date && !!j.invoice_due_date;
+const lateJob = j => owedJob(j) && j.invoice_due_date < today();
 const won = j => j.stage >= 2 && !j.lost;
 const say = t => { $("banner").textContent = t || ""; };
 const friendly = e => {
@@ -77,7 +79,7 @@ function alerts(j) {
     if (j.quote_valid_until < t) out.push("Quote expired " + nice(j.quote_valid_until));
     else if (j.quote_valid_until <= plus(14)) out.push("Quote expires " + nice(j.quote_valid_until));
   }
-  if (unpaidJob(j) && j.invoice_due_date) {
+  if (owedJob(j)) {
     const late = days(j.invoice_due_date, t);
     if (late > 0) out.push(`Payment ${count(late, "day")} overdue${late >= 90 ? " (90+)" : late >= 60 ? " (60+)" : late >= 30 ? " (30+)" : ""}`);
     else if (late >= -7) out.push("Payment due " + nice(j.invoice_due_date));
@@ -174,7 +176,7 @@ const REMIND = { quote: 14, pay: 7, follow: 7, renew: 60 };   // how many days a
 function tasks(set) {
   const t = today(), live = set.filter(j => !j.lost);
   const quote = live.filter(j => j.stage === 1 && j.quote_valid_until).map(j => ({ j, what: `Quotation ${j.quote_no || ""}`, date: j.quote_valid_until, amount: Number(j.value_sar) }));
-  const pay = live.filter(j => unpaidJob(j) && j.invoice_due_date).map(j => ({ j, what: `Invoice ${j.invoice_no || ""}`, date: j.invoice_due_date, amount: billed(j) }));
+  const pay = live.filter(owedJob).map(j => ({ j, what: j.invoice_date ? `Invoice ${j.invoice_no || ""}` : "Payment, not invoiced yet", date: j.invoice_due_date, amount: billed(j) }));
   const follow = live.filter(j => j.stage < 7 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
   const renew = live.flatMap(j => RENEW.filter(r => j[r]).map(r => ({ j, what: LABEL[r], date: j[r], amount: null })));
   const late = a => a.filter(x => x.date < t).sort((a, b) => a.date.localeCompare(b.date)), soon = (a, d) => a.filter(x => x.date >= t && x.date <= plus(d)).sort((a, b) => a.date.localeCompare(b.date));
@@ -276,7 +278,7 @@ function periodReport(kind, v) {
   repName = `Medad-Bahri-${kind}-summary-${kind === "weekly" ? to : v}`;
   const line = (name, all, key, val = j => Number(j.value_sar)) => { const p = all.filter(inP(key)); const upto = all.filter(j => j[key] && j[key] <= to); return [name, p.length, sar(sum(p, val)), upto.length, sar(sum(upto, val))]; };
   const live = set.filter(j => !j.lost), lost = set.filter(j => j.lost), wonIn = live.filter(inP("po_date"));
-  const due = live.filter(j => unpaidJob(j) && j.invoice_due_date && j.invoice_due_date <= plus(7)).sort((a,b) => a.invoice_due_date.localeCompare(b.invoice_due_date));
+  const due = live.filter(j => owedJob(j) && j.invoice_due_date <= plus(7)).sort((a,b) => a.invoice_due_date.localeCompare(b.invoice_due_date));
   const quotes = live.filter(j => j.stage === 1 && j.quote_valid_until && j.quote_valid_until <= plus(14)).sort((a,b) => a.quote_valid_until.localeCompare(b.quote_valid_until));
   const renew = live.flatMap(j => RENEW.filter(r => j[r] && j[r] <= plus(60)).map(r => [j, r])).sort((a,b) => a[0][a[1]].localeCompare(b[0][b[1]]));
   const when = d => d < t ? `${nice(d)}, ${count(days(d, t), "day")} late` : nice(d);
@@ -292,7 +294,7 @@ function periodReport(kind, v) {
   h += `<h3>Orders won</h3>` + table(["Client","Vessel","Items","PO date","#Value"], wonIn.map(j => [j.client, j.vessel, itemsOf(j).map(itemText).join(", "), nice(j.po_date), sar(j.value_sar)]), "No orders won in this period.");
   if (kind === "monthly") h += `<h3>Jobs lost</h3>` + table(["Client","Vessel","Reason","Lost on","#Value"], lost.filter(inP("lost_date")).map(j => [j.client, j.vessel, j.lost_reason, nice(j.lost_date), sar(j.value_sar)]), "No jobs lost in this period.");
   return h + `<h2 class="asof">To act on, as of ${nice(t)}</h2>
-    <h3>Payments overdue or due within 7 days</h3>` + table(["Client","Invoice no.","Due","#Amount"], due.map(j => [j.client, j.invoice_no, when(j.invoice_due_date), sar(billed(j))]), "None.") +
+    <h3>Payments overdue or due within 7 days</h3>` + table(["Client","Invoice no.","Due","#Amount"], due.map(j => [j.client, j.invoice_no || "Not invoiced yet", when(j.invoice_due_date), sar(billed(j))]), "None.") +
     `<h3>Quotations expired or expiring within 14 days</h3>` + table(["Client","Quotation no.","Valid until","#Value"], quotes.map(j => [j.client, j.quote_no, when(j.quote_valid_until), sar(j.value_sar)]), "None.") +
     `<h3>Renewals overdue or due within 60 days</h3>` + table(["Client","Vessel","Renewal","Due"], renew.map(([j, r]) => [j.client, j.vessel, LABEL[r], when(j[r])]), "None.");
 }
@@ -381,7 +383,7 @@ function openJob(j) {
   f.innerHTML = `<h2>${isNew ? "New inquiry" : esc(j.client) + ": " + STAGES[j.stage]}</h2>
     ${isNew || $("repDlg").open ? "" : `<button type="button" id="clientBtn">See all business with this client</button>`}
     <p class="hint">The job moves to a stage when you enter that step's date.</p>` +
-    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}${g === "Renewals" ? `<p class="hint full">Each one appears under Reminders ${REMIND.renew} days before its date. Until then it is listed under Later renewals.</p>` : ""}</fieldset>` + (g !== "Job" ? "" :
+    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}${g === "Renewals" ? `<p class="hint full">Each one appears under Reminders ${REMIND.renew} days before its date. Until then it is listed under Later renewals.</p>` : g === "Delivery to payment" ? `<p class="hint full">A reminder appears ${REMIND.pay} days before Payment due by, until you enter the payment date. If you leave it blank, it is set to 30 days after the invoice date.</p>` : ""}</fieldset>` + (g !== "Job" ? "" :
       `<fieldset class="items"><legend>Items</legend><div id="itemRows">${(itemsOf(j).length ? itemsOf(j) : [{}]).map(itemRow).join("")}</div>${itemsReady ? `<div class="itemfoot"><button type="button" id="addItem">Add another item</button><span id="itemSum"></span></div>` : ""}</fieldset>`)).join("") +
     `<fieldset><legend>Outcome</legend><label class="check"><input type="checkbox" name="lost" ${j.lost?"checked":""}> Job lost</label>
      <label>Reason lost<select name="lost_reason"><option value=""></option>${[...new Set([...REASONS, j.lost_reason].filter(Boolean))].map(r => `<option ${r===j.lost_reason?"selected":""}>${esc(r)}</option>`).join("")}</select></label>
