@@ -9,9 +9,8 @@ const REASONS = ["Price","Competitor","Timing","No response","Cancelled by clien
 // name, label, type, width
 const FIELDS = {
   "Job": [["sales_code","Sales code","code"],["job_no","Inquiry no."],["inquiry_date","Inquiry date","step"],["value_sar","Value (SAR)","number"],
-    ["client","Client *","text","wide"],["vessel","Vessel"],["port","Port","text","",PORTS],
-    ["contact_name","Contact name","text","wide"],["contact_phone","Contact phone","text","wide"],
-    ["equipment","Equipment","select","",EQUIPMENT],["product","Product / model","text","wide"],["quantity","Quantity","number"]],
+    ["client","Client *","text","wide",() => [...new Map(jobs.map(j => [clientKey(j), j.client.trim()])).values()].sort()],["vessel","Vessel"],["port","Port","text","",PORTS],
+    ["contact_name","Contact name","text","wide"],["contact_phone","Contact phone","text","wide"]],
   "Quotation and PO": [["quote_no","Quotation no."],["quote_date","Quoted on","step"],["quote_valid_until","Valid until","date"],["follow_up_date","Next follow-up","date"],
     ["po_no","Client PO no."],["po_date","PO received on","step"]],
   "Delivery to payment": [["delivery_date","Delivered on","step"],["installation_date","Installed on","step"],["completed_date","Completed on","step"],["invoice_no","Invoice no."],
@@ -20,11 +19,12 @@ const FIELDS = {
 };
 const ALL = Object.values(FIELDS).flat();
 const LABEL = Object.fromEntries([...ALL.map(f => [f[0], f[1].replace(" *","")]), ["lost","Lost"],["lost_reason","Reason lost"],["notes","Notes"]]);
-Object.assign(LABEL, { lost_date: "Lost on", job_no: "Inquiry no." });
+Object.assign(LABEL, { lost_date: "Lost on", job_no: "Inquiry no.", equipment: "Equipment", product: "Product / model", quantity: "Quantity", items: "Items", it_quantity: "Item quantity", it_unit_price: "Unit price" });
 const RENEW = FIELDS.Renewals.map(f => f[0]);
-const COLS = [...ALL.map(f => f[0]), "lost", "lost_reason", "notes"];
+const FORM_COLS = [...ALL.map(f => f[0]), "lost", "lost_reason", "notes"];
+const COLS = [...FORM_COLS, "equipment", "product", "quantity", "items"];
 
-let db, me, codes = [], jobs = [], box = null, loaded = false, loadErr = false, targets = [];
+let db, me, codes = [], jobs = [], box = null, loaded = false, loadErr = false, targets = [], itemsReady = false, refreshReport = null;
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const today = () => iso(new Date());
@@ -35,6 +35,20 @@ const sar = n => "SAR " + Math.round(n).toLocaleString("en-US");
 const total = a => a.reduce((s,j) => s + Number(j.value_sar), 0);
 const codeName = c => { const x = codes.find(k => k.code === c); return x ? `${c} ${x.name}` : c; };
 const admin = () => me.role === "admin";
+const squash = s => String(s || "").trim().replace(/\s+/g, " ");
+const clientKey = j => squash(j.client).toLowerCase();
+// A job's items. Jobs saved before items existed show their single equipment as one item.
+const itemsOf = j => Array.isArray(j.items) && j.items.length ? j.items : j.equipment || j.product || j.quantity != null ? [{ equipment: j.equipment || "Others", product: j.product, quantity: j.quantity, unit_price: null }] : [];
+const equipList = j => [...new Set(itemsOf(j).map(i => i.equipment))].join(", ");
+const itemText = i => `${i.equipment}${i.product ? ` ${i.product}` : ""}${i.quantity != null ? ` × ${i.quantity}` : ""}`;
+const itemsToCell = a => a.map(i => [i.equipment, i.product, i.quantity, i.unit_price].map(v => squash(v ?? "").replace(/\|/g, "/")).join(" | ")).join("\n");
+const itemsTotal = a => a.length && a.every(i => i.unit_price != null && i.quantity != null) ? Math.round(sum(a, i => i.quantity * i.unit_price) * 100) / 100 : null;
+function itemsProblem(a) {
+  if (a.some(i => !i.equipment)) return "Choose the equipment for every item.";
+  if (a.some(i => i.unit_price != null && i.quantity == null)) return "Enter a quantity for every item that has a price.";
+  if (a.some(i => i.unit_price != null) && a.some(i => i.unit_price == null)) return "Enter a unit price for every item, or leave all prices blank and type the total value.";
+  return a.length > 50 ? "A job can have up to 50 items." : "";
+}
 const days = (a, b) => Math.round((new Date(b + "T12:00") - new Date(a + "T12:00")) / 864e5);
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const billed = j => Number(j.invoice_amount ?? j.value_sar);
@@ -49,7 +63,7 @@ const friendly = e => {
   if (m.includes("po_needs_number")) return "Enter the client PO no. along with the PO date.";
   if (m.includes("invoice_needs_number")) return "Enter the invoice no. along with the invoice date.";
   if (m.includes("lost_needs_reason")) return "Choose a reason for losing this job.";
-  if (/column .*schema cache|'\w+' column/i.test(m)) return "The database upgrade hasn't been run yet. Run 4-upgrade-reports.sql in Supabase, then refresh.";
+  if (/column .*schema cache|'\w+' column/i.test(m)) return "A database upgrade hasn't been run yet. Run the newest file from the database folder in Supabase, then refresh.";
   if (m.includes("row-level security")) return "Your login can only save jobs under your own sales code.";
   if (/fetch|network/i.test(m)) return "Couldn't reach the database. Check your internet connection and try again.";
   return m;
@@ -74,13 +88,14 @@ function alerts(j) {
 
 // Clears everything on screen so the next person on this device never sees it.
 function wipe() {
-  jobs = []; targets = []; me = null; box = null; loaded = false; loadErr = false;
+  jobs = []; targets = []; me = null; box = null; refreshReport = null; loaded = false; loadErr = false;
   for (const id of ["cards","chart","stats","list","jobForm","who","listTitle","chartTitle","banner","targets","boxHead","boxTabs","boxBody","repBody","printArea","repTools","tgtRows"]) $(id).innerHTML = "";
   $("fText").value = "";
 }
 
 async function load() {
   const who = me; if (!who) return;
+  if (!itemsReady) { const p = await db.from("jobs").select("items").limit(1); if (me !== who) return; itemsReady = !p.error; }
   const rows = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from("jobs").select("*").order("inquiry_date", { ascending: false }).order("id").range(from, from + 999);
@@ -93,12 +108,13 @@ async function load() {
   if (me !== who) return;
   targets = tg.data || []; jobs = rows; loaded = true; if (loadErr) { say(""); loadErr = false; } draw();
   if (tg.error) { loadErr = true; say(/fetch|network/i.test(tg.error.message) ? friendly(tg.error) : "The database upgrade hasn't been run yet. Run 4-upgrade-reports.sql in Supabase, then refresh."); }
+  else if (!itemsReady && admin()) { loadErr = true; say("To add several items to one job, run 5-upgrade-items.sql in Supabase, then refresh. Everything else works as before."); }
 }
 
 function scope() {
   const c = $("fCode").value, m = $("fMonth").value, b = $("fBasis").value, q = $("fText").value.trim().toLowerCase();
   return jobs.filter(j => (!c || j.sales_code === c) && (!m || (j[b] || "").startsWith(m)) &&
-    (!q || [j.client,j.vessel,j.job_no,j.quote_no,j.po_no,j.invoice_no,j.product,j.equipment].some(v => (v||"").toLowerCase().includes(q))));
+    (!q || [j.client,j.vessel,j.job_no,j.quote_no,j.po_no,j.invoice_no,...itemsOf(j).flatMap(i => [i.product, i.equipment])].some(v => (v||"").toLowerCase().includes(q))));
 }
 const PICK = { won, lost: j => j.lost, alerts: j => alerts(j).length > 0 };
 
@@ -128,12 +144,13 @@ function draw() {
     `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-haspopup="dialog">${count(al.length, "job")}</button></dd></div>`;
 
   if ($("boxDlg").open) drawBox();
+  if ($("repDlg").open && refreshReport) refreshReport();
   const list = set;
   $("listTitle").textContent = `All jobs (${list.length})`;
   $("list").innerHTML = !list.length ? `<p class="empty">${jobs.length ? "No jobs match these filters." : "No jobs yet. Use New inquiry to add the first one."}</p>` :
     `<table><thead><tr><th>Client</th><th>Vessel and port</th><th>Equipment</th><th>Sales code</th><th>Inquiry date</th><th>Stage</th><th class="num">Value</th></tr></thead><tbody>` +
     list.map(j => `<tr><td><button data-job="${j.id}">${esc(j.client)}</button><small>${esc(j.job_no)}</small></td><td>${esc(j.vessel)}<small>${esc(j.port)}</small></td>
-      <td>${esc(j.equipment)}<small>${esc(j.product)}${j.quantity ? " × " + esc(j.quantity) : ""}</small></td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
+      <td>${itemsOf(j).slice(0, 3).map(i => `${esc(i.equipment)}<small>${esc(i.product)}${i.quantity != null ? " × " + esc(i.quantity) : ""}</small>`).join("")}${itemsOf(j).length > 3 ? `<small>and ${itemsOf(j).length - 3} more</small>` : ""}</td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
       <td>${STAGES[j.stage]}${j.lost ? ` <span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}${alerts(j).map(a => `<span class="flag">${a}</span>`).join("")}</td><td class="num">${sar(j.value_sar)}</td></tr>`).join("") + "</tbody></table>";
 }
 
@@ -151,7 +168,7 @@ function drawBox() {
   $("boxTabs").innerHTML = n < 0 ? "" : `<button data-now="" aria-pressed="${!now}">All that reached this stage (${all.length})</button><button data-now="1" aria-pressed="${now}">At this stage now (${here.length})</button>`;
   $("boxBody").innerHTML = !list.length ? `<p class="empty">No jobs to show.</p>` :
     `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Port</th><th>Equipment</th><th class="num">Value</th><th>Current stage</th><th>${head}</th></tr></thead><tbody>` + list.map(j =>
-    `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", esc(j.sales_code)], ["Port", esc(j.port)], ["Equipment", esc(j.equipment)], ["Value", sar(j.value_sar)],
+    `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", esc(j.sales_code)], ["Port", esc(j.port)], ["Equipment", esc(equipList(j))], ["Value", sar(j.value_sar)],
       ["Current stage", STAGES[j.stage] + (j.lost ? ` <span class="isLost">(Lost: ${esc(j.lost_reason)})</span>` : "")], [head, k === "alerts" ? alerts(j).map(a => `<span class="flag">${a}</span>`).join("") : `<span class="nowrap">${nice(j[key])}</span>`]]
       .map(([l, v]) => `<td data-l="${l}"${l === "Value" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
 }
@@ -183,20 +200,22 @@ async function saveTargets(e) {
 let repName = "";
 const table = (heads, rows, none) => !rows.length ? `<p class="hint">${none}</p>` :
   `<table><thead><tr>${heads.map(h => `<th class="${h[0] === "#" ? "num" : ""}">${h.replace("#","")}</th>`).join("")}</tr></thead><tbody>` +
-  rows.map(r => `<tr>${r.map((v,i) => `<td class="${heads[i][0] === "#" ? "num" : ""}" data-l="${heads[i].replace("#","")}">${esc(v)}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
+  rows.map(r => `<tr>${r.map((v,i) => `<td class="${heads[i][0] === "#" ? "num" : ""}" data-l="${heads[i].replace("#","")}">${v?.html ?? esc(v)}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
 const repJobs = () => { const c = admin() ? $("fCode").value : me.sales_code; return jobs.filter(j => !c || j.sales_code === c); };
 const repWho = () => { const c = admin() ? $("fCode").value : me.sales_code; return c ? codeName(c) : "All sales codes"; };
 
-function openReport(kind) {
+function openReport(kind, pick = "") {
   if (!loaded) { say("Jobs haven't loaded yet. Refresh the page and try again."); return; }
   const months = [...new Set([today().slice(0,7), ...jobs.flatMap(j => [...STAGE_DATE, "lost_date"].map(d => (j[d] || "").slice(0,7))).filter(Boolean)])].sort().reverse();
   $("repTools").innerHTML = kind === "weekly" ? `<label>Week ending<input type="date" id="repPick" max="${today()}" value="${today()}"></label>` :
     kind === "monthly" ? `<label>Month<select id="repPick">${months.map(m => `<option value="${m}">${monthName(m)}</option>`).join("")}</select></label>` :
+    kind === "clients" ? `<label>Client<select id="repPick"><option value="">All clients</option>${clientList().map(c => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join("")}</select></label>` :
     `<label>Months of stock to hold<select id="repPick">${[1,2,3,4,6].map(n => `<option ${n === 3 ? "selected" : ""}>${n}</option>`).join("")}</select></label>`;
   if (kind === "monthly") $("repPick").value = today().slice(0,7);
-  const show = () => { const v = $("repPick").value; if (v) $("repBody").innerHTML = kind === "stock" ? stockReport(+v) : periodReport(kind, v); };
-  $("repPick").onchange = show; show();
-  $("repDlg").showModal(); $("repDlg").scrollTop = 0;
+  if (kind === "clients") $("repPick").value = pick;
+  const show = () => { const v = $("repPick").value; if (kind === "clients") $("repBody").innerHTML = v ? clientReport(v) : clientsReport(); else if (v) $("repBody").innerHTML = kind === "stock" ? stockReport(+v) : periodReport(kind, v); };
+  $("repPick").onchange = () => { show(); $("repDlg").scrollTop = 0; }; refreshReport = show; show();
+  if (!$("repDlg").open) $("repDlg").showModal(); $("repDlg").scrollTop = 0;
 }
 
 function periodReport(kind, v) {
@@ -220,7 +239,7 @@ function periodReport(kind, v) {
       const mine = j => j.sales_code === k.code, w = total(wonIn.filter(mine)), g = Number(targets.find(x => x.sales_code === k.code)?.monthly_sar || 0);
       return [codeName(k.code), set.filter(mine).filter(inP("inquiry_date")).length, set.filter(mine).filter(inP("quote_date")).length, wonIn.filter(mine).length, sar(w), g ? sar(g) : "Not set", g ? Math.round(w/g*100) + "%" : "–"]; }));
   }
-  h += `<h3>Orders won</h3>` + table(["Client","Vessel","Product","PO date","#Value"], wonIn.map(j => [j.client, j.vessel, j.product || j.equipment, nice(j.po_date), sar(j.value_sar)]), "No orders won in this period.");
+  h += `<h3>Orders won</h3>` + table(["Client","Vessel","Items","PO date","#Value"], wonIn.map(j => [j.client, j.vessel, itemsOf(j).map(itemText).join(", "), nice(j.po_date), sar(j.value_sar)]), "No orders won in this period.");
   if (kind === "monthly") h += `<h3>Jobs lost</h3>` + table(["Client","Vessel","Reason","Lost on","#Value"], lost.filter(inP("lost_date")).map(j => [j.client, j.vessel, j.lost_reason, nice(j.lost_date), sar(j.value_sar)]), "No jobs lost in this period.");
   return h + `<h2 class="asof">To act on, as of ${nice(t)}</h2>
     <h3>Payments overdue or due within 7 days</h3>` + table(["Client","Invoice no.","Due","#Amount"], due.map(j => [j.client, j.invoice_no, when(j.invoice_due_date), sar(billed(j))]), "None.") +
@@ -228,28 +247,61 @@ function periodReport(kind, v) {
     `<h3>Renewals overdue or due within 60 days</h3>` + table(["Client","Vessel","Renewal","Due"], renew.map(([j, r]) => [j.client, j.vessel, LABEL[r], when(j[r])]), "None.");
 }
 
+// ---------- Clients ----------
+function clientList() {
+  const m = new Map();
+  for (const j of repJobs()) { const k = clientKey(j); (m.get(k) || m.set(k, { key: k, name: squash(j.client), jobs: [] }).get(k)).jobs.push(j); }
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+const latest = (a, k) => a.map(j => j[k]).filter(Boolean).sort().pop() || "";
+const renewalsOf = a => a.filter(j => !j.lost).flatMap(j => RENEW.filter(r => j[r]).map(r => [j, r])).sort((a, b) => a[0][a[1]].localeCompare(b[0][b[1]]));
+const dueText = d => d < today() ? `${nice(d)}, ${count(days(d, today()), "day")} late` : nice(d);
+function clientsReport() {
+  repName = "Medad-Bahri-clients-" + today();
+  const list = clientList().map(c => ({ ...c, won: total(c.jobs.filter(won)) })).sort((a, b) => b.won - a.won || a.name.localeCompare(b.name));
+  return `<h2>Clients</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(today())}. Most business first. Choose a client for the full picture.</p>` +
+    table(["Client","#Jobs","#Orders won","#Open quotations","#Unpaid invoices","Last quoted","Next renewal"], list.map(c => { const r = renewalsOf(c.jobs)[0];
+      return [{ html: `<button data-client="${esc(c.key)}">${esc(c.name)}</button>` }, c.jobs.length, sar(c.won), sar(total(c.jobs.filter(j => j.stage === 1 && !j.lost))), sar(sum(c.jobs.filter(unpaidJob), billed)), nice(latest(c.jobs, "quote_date")) || "Never", r ? `${LABEL[r[1]]}, ${dueText(r[0][r[1]])}` : "None"]; }), "No clients yet.");
+}
+function clientReport(key) {
+  const c = clientList().find(x => x.key === key); if (!c) return `<p class="empty">This client has no jobs under the current sales code.</p>`;
+  repName = "Medad-Bahri-client-" + c.name.replace(/[^\p{L}\p{N}]+/gu, "-");
+  const a = [...c.jobs].sort((x, y) => y.inquiry_date.localeCompare(x.inquiry_date)), w = a.filter(won), lost = a.filter(j => j.lost), quoted = a.filter(j => j.stage >= 1), lostQ = quoted.filter(j => j.lost).length;
+  const open = a.filter(j => j.stage === 1 && !j.lost), unpaid = a.filter(unpaidJob), late = a.filter(lateJob);
+  const people = [...new Map(a.filter(j => j.contact_name || j.contact_phone).map(j => [squash(`${j.contact_name || ""} ${j.contact_phone || ""}`).toLowerCase(), [j.contact_name, j.contact_phone]])).values()];
+  const ships = new Map(); for (const j of a) { const k = squash(j.vessel).toLowerCase(); (ships.get(k) || ships.set(k, { name: squash(j.vessel) || "No vessel entered", jobs: [] }).get(k)).jobs.push(j); }
+  const fact = (l, v, s = "") => `<div><dt>${l}</dt><dd>${v} <small>${s}</small></dd></div>`;
+  return `<h2>${esc(c.name)}</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(today())}. Client since ${nice(a[a.length - 1].inquiry_date)}.</p>
+    <dl class="facts">${fact("Orders won", sar(total(w)), count(w.length, "job"))}${fact("Open quotations", sar(total(open)), count(open.length, "job"))}${fact("Unpaid invoices", sar(sum(unpaid, billed)), late.length ? `${sar(sum(late, billed))} overdue` : "none overdue")}
+    ${fact("Win rate", w.length + lostQ ? Math.round(w.length / (w.length + lostQ) * 100) + "%" : "–", `${w.length} of ${w.length + lostQ} decided`)}${fact("Last quoted", nice(latest(a, "quote_date")) || "Never")}${fact("Last order", nice(latest(w, "po_date")) || "None")}</dl>` +
+    (people.length ? "<h3>Contacts</h3>" + table(["Name","Phone"], people) : "") +
+    "<h3>Vessels</h3>" + table(["Vessel","#Jobs","#Orders won","Equipment supplied or serviced"], [...ships.values()].map(s => [s.name, s.jobs.length, sar(total(s.jobs.filter(won))), [...new Set(s.jobs.filter(won).flatMap(j => itemsOf(j).map(i => i.equipment)))].join(", ") || "None yet"])) +
+    "<h3>Renewals</h3>" + table(["Vessel","Renewal","Due"], renewalsOf(a).map(([j, r]) => [j.vessel, LABEL[r], dueText(j[r])]), "No renewal dates entered.") +
+    "<h3>All jobs</h3>" + table(["Job","Vessel","Items","Stage","#Value"], a.map(j => [{ html: `<button data-job="${j.id}">${esc(j.job_no || nice(j.inquiry_date))}</button>` }, j.vessel, itemsOf(j).map(itemText).join(", "), STAGES[j.stage] + (j.lost ? ` (Lost: ${j.lost_reason})` : ""), sar(j.value_sar)]));
+}
+
 function stockReport(cover) {
   const t = today(), d = new Date(); d.setFullYear(d.getFullYear() - 1); const from = iso(d);
   repName = "Medad-Bahri-stock-analysis-" + t;
-  const goods = repJobs().filter(j => !j.lost && j.equipment !== "Service / survey"), sold = goods.filter(won);
-  const usable = j => (j.equipment || "").trim() && Number(j.quantity) > 0;
+  const goods = repJobs().filter(j => !j.lost), sold = goods.filter(won);
+  const isGoods = i => i.equipment !== "Service / survey", usable = i => Number(i.quantity) > 0;
   // Stock is grouped by Equipment. "Others" is split by product, since it covers unrelated items.
-  const item = j => { const e = j.equipment.trim(), p = (j.product || "").trim(); return (/^others?$/i.test(e) ? "Others" + (p ? ": " + p : "") : e).replace(/\s+/g, " "); };
+  const item = i => { const e = i.equipment.trim(), p = (i.product || "").trim(); return (/^others?$/i.test(e) ? "Others" + (p ? ": " + p : "") : e).replace(/\s+/g, " "); };
   const dateWon = j => j.po_date || j.delivery_date || j.installation_date || j.completed_date || j.invoice_date || j.payment_date;
   const first = sold.map(dateWon).sort()[0], months = first ? Math.max(1, Math.min(12, days(first, t) / 30.4)) : 0;
   const by = new Map();
-  for (const j of goods.filter(usable)) {
-    const name = item(j), k = name.toLowerCase(), q = Number(j.quantity);
-    const p = by.get(k) || by.set(k, { name, sold: 0, orders: 0, installed: 0, owed: 0, quoted: 0 }).get(k);
-    if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders++; } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2) p.owed += q; }
+  for (const j of goods) for (const i of itemsOf(j).filter(x => isGoods(x) && usable(x))) {
+    const name = item(i), k = name.toLowerCase(), q = Number(i.quantity);
+    const p = by.get(k) || by.set(k, { name, sold: 0, orders: new Set(), installed: 0, owed: 0, quoted: 0 }).get(k);
+    if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders.add(j.id); } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2) p.owed += q; }
     else if (j.stage === 1) p.quoted += q;
   }
   const num = n => String(Math.round(n * 10) / 10);
   const rows = [...by.values()].filter(p => p.sold || p.owed || p.quoted).map(p => { const rate = months ? p.sold / months : 0;
-    return { ...p, rate, hold: p.owed + Math.ceil(rate * cover - 1e-9), sure: p.orders >= 6 && months >= 6 ? "High" : p.orders >= 3 && months >= 3 ? "Medium" : "Low" }; }).sort((a,b) => b.hold - a.hold || b.sold - a.sold || a.name.localeCompare(b.name));
-  const missing = sold.filter(j => !usable(j)).length;
+    return { ...p, rate, hold: p.owed + Math.ceil(rate * cover - 1e-9), sure: p.orders.size >= 6 && months >= 6 ? "High" : p.orders.size >= 3 && months >= 3 ? "Medium" : "Low" }; }).sort((a,b) => b.hold - a.hold || b.sold - a.sold || a.name.localeCompare(b.name));
+  const missing = sold.filter(j => !itemsOf(j).length || itemsOf(j).some(i => isGoods(i) && !usable(i))).length;
   return `<h2>Stock analysis</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(t)}. Orders from the last 12 months${months && months < 12 ? `, with ${num(months)} ${num(months) === "1" ? "month" : "months"} of orders so far` : ""}.</p>` +
-    (missing ? `<p class="flag">${count(missing, "won job")} left out because Equipment or Quantity is blank.</p>` : "") +
+    (missing ? `<p class="flag">${count(missing, "won job")} with Equipment or Quantity left blank. Those items are not counted here.</p>` : "") +
     table(["Equipment","#Sold","#Installed","#Still to deliver","#In open quotations","#Average per month","#Suggested stock","Confidence"], rows.map(p => [p.name, num(p.sold), num(p.installed), num(p.owed), num(p.quoted), num(p.rate), num(p.hold), p.sure]), "Nothing to show yet. Choose the Equipment and enter the Quantity on each job.") +
     `<p class="hint">Suggested stock is what you still have to deliver plus ${count(cover, "month")} of average sales, rounded up. It doesn't know what is already on your shelves, so subtract that before ordering. Open quotations are shown but not added.</p>
      <p class="hint">Confidence is Low until an item has 3 orders over 3 months, and High from 6 orders over 6 months. Service and survey jobs are left out. Others is listed by its Product / model name.</p>`;
@@ -268,30 +320,46 @@ function openJob(j) {
   const input = ([name,label,type="text",cls="",list]) => {
     const v = esc(j[name]);
     if (type === "code") return `<label>${label}<select name="${name}" ${admin() ? "" : "disabled"}>${codes.map(c => `<option value="${c.code}" ${c.code===j.sales_code?"selected":""}>${esc(codeName(c.code))}</option>`).join("")}</select></label>`;
-    if (type === "select") return `<label class="${cls}">${label}<select name="${name}"><option value="">Choose</option>${[...new Set([...list, j[name]].filter(Boolean))].map(x => `<option value="${esc(x)}" ${x === j[name] ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`;
+    if (typeof list === "function") list = list();
     const attr = type === "step" ? `type="date" max="${today()}"` : type === "number" ? `type="number" min="0" step="any"` : `type="${type}"`;
     return `<label class="${cls}">${label}<input name="${name}" ${attr} value="${v}" ${list ? `list="l_${name}"` : ""}>${list ? `<datalist id="l_${name}">${list.map(x => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
   };
-  const f = $("jobForm");
+  const itemRow = (i = {}) => `<div class="item"><label>Equipment<select name="it_equipment"><option value="">Choose</option>${[...new Set([...EQUIPMENT, i.equipment].filter(Boolean))].map(x => `<option value="${esc(x)}" ${x === i.equipment ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+    <label>Product / model<input name="it_product" value="${esc(i.product)}"></label><label>Quantity<input name="it_quantity" type="number" min="0" step="any" value="${esc(i.quantity)}"></label>
+    ${itemsReady ? `<label>Unit price (SAR)<input name="it_unit_price" type="number" min="0" step="any" value="${esc(i.unit_price)}"></label><button type="button" data-remove aria-label="Remove this item">Remove</button>` : ""}</div>`;
+  const f = $("jobForm"); let dirty = false;
   f.innerHTML = `<h2>${isNew ? "New inquiry" : esc(j.client) + ": " + STAGES[j.stage]}</h2>
+    ${isNew || $("repDlg").open ? "" : `<button type="button" id="clientBtn">See all business with this client</button>`}
     <p class="hint">The job moves to a stage when you enter that step's date.</p>` +
-    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}</fieldset>`).join("") +
+    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}</fieldset>` + (g !== "Job" ? "" :
+      `<fieldset class="items"><legend>Items</legend><div id="itemRows">${(itemsOf(j).length ? itemsOf(j) : [{}]).map(itemRow).join("")}</div>${itemsReady ? `<div class="itemfoot"><button type="button" id="addItem">Add another item</button><span id="itemSum"></span></div>` : ""}</fieldset>`)).join("") +
     `<fieldset><legend>Outcome</legend><label class="check"><input type="checkbox" name="lost" ${j.lost?"checked":""}> Job lost</label>
      <label>Reason lost<select name="lost_reason"><option value=""></option>${[...new Set([...REASONS, j.lost_reason].filter(Boolean))].map(r => `<option ${r===j.lost_reason?"selected":""}>${esc(r)}</option>`).join("")}</select></label>
      <label class="full">Notes<textarea name="notes" rows="2">${esc(j.notes)}</textarea></label></fieldset>
      ${isNew ? "" : `<details id="hist"><summary>Change history</summary><div>Loading…</div></details>`}
      <p class="err" id="jobErr" role="alert"></p>
      <div class="actions">${!isNew && admin() ? `<button type="button" class="danger" id="delBtn">Delete job</button><span class="grow"></span>` : ""}<button type="button" data-close>Cancel</button><button class="primary">Save job</button></div>`;
+  const readItems = () => [...$("itemRows").children].map(r => { const g = n => r.querySelector(`[name=it_${n}]`)?.value.trim() || null, num = n => g(n) === null ? null : Number(g(n));
+    return { equipment: g("equipment"), product: g("product"), quantity: num("quantity"), unit_price: num("unit_price") }; }).filter(i => i.equipment || i.product || i.quantity !== null || i.unit_price !== null);
+  // With a price on every item, the job value is their total and can't be typed over.
+  const addUp = () => { if (!itemsReady) return; const t = itemsTotal(readItems()), v = f.elements.value_sar; v.readOnly = t !== null; if (t !== null) v.value = t;
+    $("itemSum").textContent = t !== null ? `Total ${sar(t)}. This sets the job value.` : "Add a unit price to every item to have the job value worked out for you."; };
+  f.oninput = () => { dirty = true; addUp(); }; addUp();
+  if ($("addItem")) $("addItem").onclick = () => { $("itemRows").insertAdjacentHTML("beforeend", itemRow()); dirty = true; addUp(); $("itemRows").lastElementChild.querySelector("select").focus(); };
+  $("itemRows").onclick = e => { const b = e.target.closest("[data-remove]"); if (!b) return; b.parentElement.remove(); if (!$("itemRows").children.length) $("itemRows").innerHTML = itemRow(); dirty = true; addUp(); ($("addItem")).focus(); };
+  if ($("clientBtn")) $("clientBtn").onclick = () => { if (dirty) { $("jobErr").textContent = "Save or cancel your changes first."; return; } $("jobDlg").close(); openReport("clients", clientKey(j)); };
   f.onsubmit = async e => {
     e.preventDefault();
     const badEl = [...f.elements].find(x => x.validity?.badInput);
     if (badEl) { $("jobErr").textContent = `${LABEL[badEl.name]} is incomplete or not valid.`; badEl.focus(); return; }
     const rec = {};
-    for (const c of COLS) { const el = f.elements[c]; rec[c] = c === "lost" ? el.checked : el.value.trim() || null; }
+    for (const c of FORM_COLS) { const el = f.elements[c]; rec[c] = c === "lost" ? el.checked : el.value.trim() || null; }
     if (!admin()) delete rec.sales_code;
     if (!rec.lost) rec.lost_reason = null;
     rec.value_sar = rec.value_sar || 0;
-    const err = checkRec(rec); if (err) { $("jobErr").textContent = err; return; }
+    const items = readItems();
+    if (itemsReady) rec.items = items; else Object.assign(rec, { equipment: items[0]?.equipment || null, product: items[0]?.product || null, quantity: items[0]?.quantity ?? null });
+    const err = checkRec(rec) || itemsProblem(items); if (err) { $("jobErr").textContent = err; return; }
     const btn = f.querySelector(".primary"); btn.disabled = true;
     // Matching updated_at stops one person silently overwriting another's edit.
     const res = isNew ? await db.from("jobs").insert({ id: newId, ...rec }).select() : await db.from("jobs").update(rec).eq("id", j.id).eq("updated_at", j.updated_at).select();
@@ -310,9 +378,9 @@ function openJob(j) {
   if ($("hist")) $("hist").ontoggle = async () => {
     const { data, error } = await db.from("job_history").select("*").eq("job_id", j.id).order("id", { ascending: false }).limit(100);
     const box = $("hist")?.querySelector("div"); if (!box) return;
-    const show = v => v === null || v === "" ? "blank" : esc(v === true ? "yes" : v === false ? "no" : v);
+    const show = v => v === null || v === "" || Array.isArray(v) && !v.length ? "blank" : Array.isArray(v) ? esc(v.map(i => itemText(i) + (i.unit_price != null ? ` at ${sar(i.unit_price)}` : "")).join(", ")) : esc(v === true ? "yes" : v === false ? "no" : v);
     box.innerHTML = error ? esc(friendly(error)) : data.map(h => `<p><b>${esc(h.changed_by)}</b>, ${esc(new Date(h.changed_at).toLocaleString("en-GB"))}: ${h.action === "insert" ? "created the job" :
-      Object.entries(h.changes || {}).map(([k,v]) => k === "stage" ? `Stage ${STAGES[v[0]]} → ${STAGES[v[1]]}` : `${LABEL[k] || esc(k)} ${show(v[0])} → ${show(v[1])}`).join("; ")}</p>`).join("");
+      Object.entries(h.changes || {}).filter(([k]) => !(h.changes.items && ["equipment","product","quantity"].includes(k))).map(([k,v]) => k === "stage" ? `Stage ${STAGES[v[0]]} → ${STAGES[v[1]]}` : `${LABEL[k] || esc(k)} ${show(v[0])} → ${show(v[1])}`).join("; ")}</p>`).join("");
   };
   $("jobDlg").showModal();
 }
@@ -333,7 +401,7 @@ function exportCsv() {
   const n = scope().length;
   if (n !== jobs.length && !confirm(`Filters are on: this exports only ${n} of ${jobs.length} jobs. Continue?`)) return;
   const cell = v => { v = v === true ? "Yes" : v === false ? "No" : String(v ?? ""); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? `"${v.replace(/"/g,'""')}"` : v; };
-  const csv = "﻿" + [[...COLS.map(c => LABEL[c]), "Stage"], ...scope().map(j => [...COLS.map(c => j[c]), STAGES[j.stage]])].map(r => r.map(cell).join(",")).join("\r\n");
+  const csv = "﻿" + [[...COLS.map(c => LABEL[c]), "Stage"], ...scope().map(j => [...COLS.map(c => c === "items" ? itemsToCell(itemsOf(j)) : j[c]), STAGES[j.stage]])].map(r => r.map(cell).join(",")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = `medad-bahri-jobs-${today()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -378,7 +446,12 @@ async function importCsv(file) {
       else if (c === "value_sar" || c === "quantity" || c === "invoice_amount") { v = Number(v.replace(/SAR|[,\s]/gi,"")); if (!(v >= 0)) err = `${LABEL[c]} isn't a number`; }
       else if (c === "lost") { if (/^(lost|yes|y|true|1)$/i.test(v)) v = true; else if (/^(no|n|false|0|won|open|pending|active)$/i.test(v)) v = false; else err = `can't read the outcome "${v}"`; }
       else if (c === "sales_code") { v = v.slice(0,4).toUpperCase(); if (!codes.some(x => x.code === v)) err = `unknown sales code "${v}"`; }
+      else if (c === "items") { v = v.split("\n").filter(l => l.trim()).map(l => { const [equipment, product, q, p] = l.split("|").map(x => x.trim()), n = x => x ? Number(x.replace(/SAR|[,\s]/gi, "")) : null;
+        if ([n(q), n(p)].some(x => x !== null && !(x >= 0))) err = `can't read the item "${l}"`; return { equipment, product: product || null, quantity: n(q), unit_price: n(p) }; }); err ||= itemsProblem(v); }
       rec[c] = v; });
+    const list = rec.items || (rec.equipment || rec.product || rec.quantity != null ? [{ equipment: rec.equipment || "Others", product: rec.product, quantity: rec.quantity, unit_price: null }] : []);
+    if (itemsReady) { rec.items = list; delete rec.equipment; delete rec.product; delete rec.quantity; }
+    else { delete rec.items; if (list.length > 1) err ||= "has several items, so run 5-upgrade-items.sql in Supabase first"; }
     rec.lost = !!rec.lost; rec.value_sar ??= 0; if (!rec.sales_code) err ||= "no sales code";
     err ||= checkRec(rec); if (err) bad.push(`Row ${i+2}: ${err}`); else {
       rec.id = crypto.randomUUID(); recs.push(rec);
@@ -436,7 +509,8 @@ function init() {
   $("fText").oninput = draw;
   document.addEventListener("click", e => {
     const p = e.target.closest("[data-pick]"), j = e.target.closest("[data-job]");
-    const tab = e.target.closest("[data-now]");
+    const tab = e.target.closest("[data-now]"), cl = e.target.closest("[data-client]");
+    if (cl) { $("repPick").value = cl.dataset.client; $("repPick").onchange(); }
     if (p) openBox(p.dataset.pick);
     if (tab) { box.now = !!tab.dataset.now; drawBox(); document.querySelector(`[data-now="${tab.dataset.now}"]`).focus(); }
     if (j) openJob(jobs.find(x => x.id === j.dataset.job));
