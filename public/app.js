@@ -15,13 +15,16 @@ const FIELDS = {
   "Quotation and PO": [["quote_no","Quotation no."],["quote_date","Quoted on","step"],["quote_valid_until","Valid until","date"],["follow_up_date","Next follow-up","date"],
     ["po_no","Client PO no."],["po_date","PO received on","step"]],
   "Delivery to payment": [["delivery_date","Delivered on","step"],["installation_date","Installed on","step"],["completed_date","Completed on","step"],["invoice_no","Invoice no."],
-    ["invoice_date","Invoiced on","step"],["payment_date","Payment collected on","step"]],
+    ["invoice_date","Invoiced on","step"],["invoice_amount","Invoice amount (SAR)","number"],["invoice_due_date","Payment due by","date"],["payment_date","Payment collected on","step"]],
+  "Renewals": [["amc_due_date","AMC expiry","date"],["gmdss_due_date","GMDSS radio survey","date"],["vdr_due_date","VDR performance test","date"],["ais_due_date","AIS test","date"]],
 };
 const ALL = Object.values(FIELDS).flat();
 const LABEL = Object.fromEntries([...ALL.map(f => [f[0], f[1].replace(" *","")]), ["lost","Lost"],["lost_reason","Reason lost"],["notes","Notes"]]);
+Object.assign(LABEL, { lost_date: "Lost on", job_no: "Inquiry no." });
+const RENEW = FIELDS.Renewals.map(f => f[0]);
 const COLS = [...ALL.map(f => f[0]), "lost", "lost_reason", "notes"];
 
-let db, me, codes = [], jobs = [], picked = null, loaded = false, loadErr = false;
+let db, me, codes = [], jobs = [], picked = null, loaded = false, loadErr = false, targets = [];
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const today = () => iso(new Date());
@@ -32,6 +35,12 @@ const sar = n => "SAR " + Math.round(n).toLocaleString("en-US");
 const total = a => a.reduce((s,j) => s + Number(j.value_sar), 0);
 const codeName = c => { const x = codes.find(k => k.code === c); return x ? `${c} ${x.name}` : c; };
 const admin = () => me.role === "admin";
+const days = (a, b) => Math.round((new Date(b + "T12:00") - new Date(a + "T12:00")) / 864e5);
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const billed = j => Number(j.invoice_amount ?? j.value_sar);
+const sum = (a, f) => a.reduce((s, j) => s + f(j), 0);
+const unpaidJob = j => j.stage === 6 && !j.lost;
+const lateJob = j => unpaidJob(j) && j.invoice_due_date && j.invoice_due_date < today();
 const won = j => j.stage >= 2 && !j.lost;
 const say = t => { $("banner").textContent = t || ""; };
 const friendly = e => {
@@ -40,6 +49,7 @@ const friendly = e => {
   if (m.includes("po_needs_number")) return "Enter the client PO no. along with the PO date.";
   if (m.includes("invoice_needs_number")) return "Enter the invoice no. along with the invoice date.";
   if (m.includes("lost_needs_reason")) return "Choose a reason for losing this job.";
+  if (/column .*schema cache|'\w+' column/i.test(m)) return "The database upgrade hasn't been run yet. Run 4-upgrade-reports.sql in Supabase, then refresh.";
   if (m.includes("row-level security")) return "Your login can only save jobs under your own sales code.";
   if (/fetch|network/i.test(m)) return "Couldn't reach the database. Check your internet connection and try again.";
   return m;
@@ -53,13 +63,19 @@ function alerts(j) {
     if (j.quote_valid_until < t) out.push("Quote expired " + nice(j.quote_valid_until));
     else if (j.quote_valid_until <= plus(14)) out.push("Quote expires " + nice(j.quote_valid_until));
   }
+  if (unpaidJob(j) && j.invoice_due_date) {
+    const late = days(j.invoice_due_date, t);
+    if (late > 0) out.push(`Payment ${count(late, "day")} overdue${late >= 90 ? " (90+)" : late >= 60 ? " (60+)" : late >= 30 ? " (30+)" : ""}`);
+    else if (late >= -7) out.push("Payment due " + nice(j.invoice_due_date));
+  }
+  for (const r of RENEW) if (j[r] && j[r] <= plus(60)) out.push(`${LABEL[r]} ${j[r] < t ? "overdue since" : "due"} ${nice(j[r])}`);
   return out;
 }
 
 // Clears everything on screen so the next person on this device never sees it.
 function wipe() {
-  jobs = []; me = null; picked = null; loaded = false; loadErr = false;
-  for (const id of ["cards","chart","stats","list","jobForm","who","listTitle","chartTitle","banner"]) $(id).innerHTML = "";
+  jobs = []; targets = []; me = null; picked = null; loaded = false; loadErr = false;
+  for (const id of ["cards","chart","stats","list","jobForm","who","listTitle","chartTitle","banner","targets","repBody","printArea","repTools","tgtRows"]) $(id).innerHTML = "";
   $("fText").value = "";
 }
 
@@ -73,7 +89,10 @@ async function load() {
     rows.push(...data);
     if (data.length < 1000) break;
   }
-  jobs = rows; loaded = true; if (loadErr) { say(""); loadErr = false; } draw();
+  const tg = await db.from("targets").select("*");
+  if (me !== who) return;
+  targets = tg.data || []; jobs = rows; loaded = true; if (loadErr) { say(""); loadErr = false; } draw();
+  if (tg.error) { loadErr = true; say(/fetch|network/i.test(tg.error.message) ? friendly(tg.error) : "The database upgrade hasn't been run yet. Run 4-upgrade-reports.sql in Supabase, then refresh."); }
 }
 
 function scope() {
@@ -94,6 +113,7 @@ function draw() {
   const card = (k, name, list, cls="") => `<button class="card ${cls}" data-pick="${k}" aria-pressed="${picked===String(k)}"><span>${name}</span><b>${list.length}</b><small>${sar(total(list))}</small></button>`;
   $("cards").innerHTML = STAGES.map((s,i) => card(i, s, set.filter(j => j.stage >= i))).join("") +
     card("won","Won",set.filter(won),"won") + card("lost","Lost",set.filter(j => j.lost),"lost");
+  drawTargets();
 
   const n = set.length, pct = (a,b) => b ? Math.round(a/b*100) + "%" : "–";
   $("chartTitle").textContent = "Jobs reaching each stage, as a share of inquiries" + ($("fCode").value ? ": " + codeName($("fCode").value) : "");
@@ -101,11 +121,11 @@ function draw() {
     return `<div class="row"><span>${s}</span><div><i style="width:${n ? c/n*100 : 0}%"></i></div><em>${c} (${pct(c,n)})</em></div>`; }).join("");
 
   const quoted = set.filter(j => j.stage >= 1), w = set.filter(won).length, l = quoted.filter(j => j.lost).length;
-  const open = set.filter(j => j.stage === 1 && !j.lost), unpaid = set.filter(j => j.stage === 6 && !j.lost), al = set.filter(PICK.alerts);
+  const open = set.filter(j => j.stage === 1 && !j.lost), unpaid = set.filter(unpaidJob), late = set.filter(lateJob), al = set.filter(PICK.alerts);
   const st = (a,b,c="") => `<div><dt>${a}</dt><dd>${b} <small>${c}</small></dd></div>`;
-  $("stats").innerHTML = st("Open quotations", sar(total(open)), `${open.length} jobs`) + st("Win rate", pct(w,w+l), `${w} of ${w+l} decided`) +
-    st("Conversion rate", pct(w,quoted.length), `${w} of ${quoted.length} quoted`) + st("Invoiced, not yet paid", sar(total(unpaid)), `${unpaid.length} jobs`) +
-    `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-pressed="${picked==="alerts"}">${al.length} jobs</button></dd></div>`;
+  $("stats").innerHTML = st("Open quotations", sar(total(open)), count(open.length, "job")) + st("Win rate", pct(w,w+l), `${w} of ${w+l} decided`) +
+    st("Conversion rate", pct(w,quoted.length), `${w} of ${quoted.length} quoted`) + st("Unpaid invoices", sar(sum(unpaid, billed)), count(unpaid.length, "job")) + st("Overdue payments", sar(sum(late, billed)), count(late.length, "job")) +
+    `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-pressed="${picked==="alerts"}">${count(al.length, "job")}</button></dd></div>`;
 
   const list = picked === null ? set : set.filter(PICK[picked] || (j => j.stage >= +picked));
   const title = picked === null ? "All jobs" : { won:"Won jobs", lost:"Lost jobs", alerts:"Jobs needing attention" }[picked] || "Jobs that reached " + STAGES[picked];
@@ -116,6 +136,111 @@ function draw() {
     list.map(j => `<tr><td><button data-job="${j.id}">${esc(j.client)}</button><small>${esc(j.job_no)}</small></td><td>${esc(j.vessel)}<small>${esc(j.port)}</small></td>
       <td>${esc(j.equipment)}<small>${esc(j.product)}${j.quantity ? " × " + esc(j.quantity) : ""}</small></td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
       <td>${STAGES[j.stage]}${j.lost ? ` <span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}${alerts(j).map(a => `<span class="flag">${a}</span>`).join("")}</td><td class="num">${sar(j.value_sar)}</td></tr>`).join("") + "</tbody></table>";
+}
+
+// ---------- Monthly targets ----------
+function drawTargets() {
+  const m = $("fMonth").value || today().slice(0,7), c = $("fCode").value;
+  const who = codes.filter(k => admin() ? !c || k.code === c : k.code === me.sales_code);
+  const rows = who.map(k => { const t = targets.find(x => x.sales_code === k.code); return { k, goal: t ? Number(t.monthly_sar) : 0, got: total(jobs.filter(j => won(j) && j.sales_code === k.code && (j.po_date || "").startsWith(m))) }; });
+  $("targets").innerHTML = `<h2>Orders won against monthly target: ${monthName(m)}, by PO date</h2>` + rows.map(r =>
+    `<div class="goal"><span>${esc(codeName(r.k.code))}</span><div class="track"><i style="width:${r.goal ? Math.min(100, r.got/r.goal*100) : 0}%"></i></div><em>${sar(r.got)}${r.goal ? ` of ${sar(r.goal)} (${Math.round(r.got/r.goal*100)}%)` : ", no target set"}</em></div>`).join("");
+}
+const monthName = m => `${MON[m.slice(5,7)-1]} ${m.slice(0,4)}`;
+function openTargets() {
+  $("tgtErr").textContent = "";
+  $("tgtRows").innerHTML = codes.map(k => `<label>${esc(codeName(k.code))}<input type="number" min="0" step="any" name="${esc(k.code)}" value="${esc(targets.find(t => t.sales_code === k.code)?.monthly_sar ?? "")}"></label>`).join("");
+  $("tgtDlg").showModal();
+}
+async function saveTargets(e) {
+  e.preventDefault();
+  const els = [...$("tgtRows").querySelectorAll("input")];
+  if (els.some(x => !x.validity.valid)) { $("tgtErr").textContent = "Enter each target as a number, 0 or more."; return; }
+  const rows = els.filter(x => x.value !== "" || targets.some(t => t.sales_code === x.name)).map(x => ({ company_id: me.company_id, sales_code: x.name, monthly_sar: Number(x.value || 0) }));
+  if (rows.length) { const { error } = await db.from("targets").upsert(rows, { onConflict: "company_id,sales_code" }); if (error) { $("tgtErr").textContent = friendly(error); return; } }
+  $("tgtDlg").close(); load();
+}
+
+// ---------- Weekly, monthly and stock reports ----------
+let repName = "";
+const table = (heads, rows, none) => !rows.length ? `<p class="hint">${none}</p>` :
+  `<table><thead><tr>${heads.map(h => `<th class="${h[0] === "#" ? "num" : ""}">${h.replace("#","")}</th>`).join("")}</tr></thead><tbody>` +
+  rows.map(r => `<tr>${r.map((v,i) => `<td class="${heads[i][0] === "#" ? "num" : ""}" data-l="${heads[i].replace("#","")}">${esc(v)}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
+const repJobs = () => { const c = admin() ? $("fCode").value : me.sales_code; return jobs.filter(j => !c || j.sales_code === c); };
+const repWho = () => { const c = admin() ? $("fCode").value : me.sales_code; return c ? codeName(c) : "All sales codes"; };
+
+function openReport(kind) {
+  if (!loaded) { say("Jobs haven't loaded yet. Refresh the page and try again."); return; }
+  const months = [...new Set([today().slice(0,7), ...jobs.flatMap(j => [...STAGE_DATE, "lost_date"].map(d => (j[d] || "").slice(0,7))).filter(Boolean)])].sort().reverse();
+  $("repTools").innerHTML = kind === "weekly" ? `<label>Week ending<input type="date" id="repPick" max="${today()}" value="${today()}"></label>` :
+    kind === "monthly" ? `<label>Month<select id="repPick">${months.map(m => `<option value="${m}">${monthName(m)}</option>`).join("")}</select></label>` :
+    `<label>Months of stock to hold<select id="repPick">${[1,2,3,4,6].map(n => `<option ${n === 3 ? "selected" : ""}>${n}</option>`).join("")}</select></label>`;
+  if (kind === "monthly") $("repPick").value = today().slice(0,7);
+  const show = () => { const v = $("repPick").value; if (v) $("repBody").innerHTML = kind === "stock" ? stockReport(+v) : periodReport(kind, v); };
+  $("repPick").onchange = show; show();
+  $("repDlg").showModal(); $("repDlg").scrollTop = 0;
+}
+
+function periodReport(kind, v) {
+  const t = today(); let from, to;
+  if (kind === "weekly") { const d = new Date(v + "T12:00"); d.setDate(d.getDate() - 6); from = iso(d); to = v; }
+  else { from = v + "-01"; to = iso(new Date(+v.slice(0,4), +v.slice(5,7), 0)); if (to > t) to = t; }
+  const set = repJobs(), inP = k => j => j[k] && j[k] >= from && j[k] <= to, word = kind === "weekly" ? "This week" : "This month";
+  repName = `Medad-Bahri-${kind}-summary-${kind === "weekly" ? to : v}`;
+  const line = (name, all, key, val = j => Number(j.value_sar)) => { const p = all.filter(inP(key)); const upto = all.filter(j => j[key] && j[key] <= to); return [name, p.length, sar(sum(p, val)), upto.length, sar(sum(upto, val))]; };
+  const live = set.filter(j => !j.lost), lost = set.filter(j => j.lost), wonIn = live.filter(inP("po_date"));
+  const due = live.filter(j => unpaidJob(j) && j.invoice_due_date && j.invoice_due_date <= plus(7)).sort((a,b) => a.invoice_due_date.localeCompare(b.invoice_due_date));
+  const quotes = live.filter(j => j.stage === 1 && j.quote_valid_until && j.quote_valid_until <= plus(14)).sort((a,b) => a.quote_valid_until.localeCompare(b.quote_valid_until));
+  const renew = live.flatMap(j => RENEW.filter(r => j[r] && j[r] <= plus(60)).map(r => [j, r])).sort((a,b) => a[0][a[1]].localeCompare(b[0][b[1]]));
+  const when = d => d < t ? `${nice(d)}, ${count(days(d, t), "day")} late` : nice(d);
+  let h = `<h2>${kind === "weekly" ? "Weekly" : "Monthly"} summary: ${nice(from)} to ${nice(to)}</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(t)}.</p>` +
+    table(["Activity", "#" + word, "#Value", "#Total to date", "#Value to date"], [line("Inquiries received", set, "inquiry_date"), line("Quotations submitted", set, "quote_date"), line("Orders won", live, "po_date"),
+      line("Invoices sent", set, "invoice_date", billed), line("Payments collected", set, "payment_date", billed), line("Jobs lost", lost, "lost_date")]);
+  if (kind === "monthly") {
+    const c = admin() ? $("fCode").value : me.sales_code;
+    h += "<h3>By sales code</h3>" + table(["Sales code","#Inquiries","#Quotations","#Orders won","#Order value","#Target","#Achieved"], codes.filter(k => !c || k.code === c).map(k => {
+      const mine = j => j.sales_code === k.code, w = total(wonIn.filter(mine)), g = Number(targets.find(x => x.sales_code === k.code)?.monthly_sar || 0);
+      return [codeName(k.code), set.filter(mine).filter(inP("inquiry_date")).length, set.filter(mine).filter(inP("quote_date")).length, wonIn.filter(mine).length, sar(w), g ? sar(g) : "Not set", g ? Math.round(w/g*100) + "%" : "–"]; }));
+  }
+  h += `<h3>Orders won</h3>` + table(["Client","Vessel","Product","PO date","#Value"], wonIn.map(j => [j.client, j.vessel, j.product || j.equipment, nice(j.po_date), sar(j.value_sar)]), "No orders won in this period.");
+  if (kind === "monthly") h += `<h3>Jobs lost</h3>` + table(["Client","Vessel","Reason","Lost on","#Value"], lost.filter(inP("lost_date")).map(j => [j.client, j.vessel, j.lost_reason, nice(j.lost_date), sar(j.value_sar)]), "No jobs lost in this period.");
+  return h + `<h2 class="asof">To act on, as of ${nice(t)}</h2>
+    <h3>Payments overdue or due within 7 days</h3>` + table(["Client","Invoice no.","Due","#Amount"], due.map(j => [j.client, j.invoice_no, when(j.invoice_due_date), sar(billed(j))]), "None.") +
+    `<h3>Quotations expired or expiring within 14 days</h3>` + table(["Client","Quotation no.","Valid until","#Value"], quotes.map(j => [j.client, j.quote_no, when(j.quote_valid_until), sar(j.value_sar)]), "None.") +
+    `<h3>Renewals overdue or due within 60 days</h3>` + table(["Client","Vessel","Renewal","Due"], renew.map(([j, r]) => [j.client, j.vessel, LABEL[r], when(j[r])]), "None.");
+}
+
+function stockReport(cover) {
+  const t = today(), d = new Date(); d.setFullYear(d.getFullYear() - 1); const from = iso(d);
+  repName = "Medad-Bahri-stock-analysis-" + t;
+  const goods = repJobs().filter(j => !j.lost && j.equipment !== "Service / survey"), sold = goods.filter(won);
+  const usable = j => (j.product || "").trim() && Number(j.quantity) > 0;
+  const dateWon = j => j.po_date || j.delivery_date || j.installation_date || j.completed_date || j.invoice_date || j.payment_date;
+  const first = sold.map(dateWon).sort()[0], months = first ? Math.max(1, Math.min(12, days(first, t) / 30.4)) : 0;
+  const by = new Map();
+  for (const j of goods.filter(usable)) {
+    const name = j.product.trim().replace(/\s+/g, " "), k = name.toLowerCase(), q = Number(j.quantity);
+    const p = by.get(k) || by.set(k, { name, sold: 0, orders: 0, installed: 0, owed: 0, quoted: 0 }).get(k);
+    if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders++; } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2) p.owed += q; }
+    else if (j.stage === 1) p.quoted += q;
+  }
+  const num = n => String(Math.round(n * 10) / 10);
+  const rows = [...by.values()].filter(p => p.sold || p.owed || p.quoted).map(p => { const rate = months ? p.sold / months : 0;
+    return { ...p, rate, hold: p.owed + Math.ceil(rate * cover - 1e-9), sure: p.orders >= 6 && months >= 6 ? "High" : p.orders >= 3 && months >= 3 ? "Medium" : "Low" }; }).sort((a,b) => b.hold - a.hold || b.sold - a.sold || a.name.localeCompare(b.name));
+  const missing = sold.filter(j => !usable(j)).length;
+  return `<h2>Stock analysis</h2><p class="hint">Medad Bahri. ${esc(repWho())}. Prepared ${nice(t)}. Orders from the last 12 months${months && months < 12 ? `, with ${num(months)} months of orders so far` : ""}.</p>` +
+    (missing ? `<p class="flag">${count(missing, "won job")} left out because the product or quantity is blank.</p>` : "") +
+    table(["Product / model","#Sold","#Installed","#Still to deliver","#In open quotations","#Average per month","#Suggested stock","Confidence"], rows.map(p => [p.name, num(p.sold), num(p.installed), num(p.owed), num(p.quoted), num(p.rate), num(p.hold), p.sure]), "No products to show yet. Fill in Product / model and Quantity on each job.") +
+    `<p class="hint">Suggested stock is what you still have to deliver plus ${count(cover, "month")} of average sales, rounded up. It doesn't know what is already on your shelves, so subtract that before ordering. Open quotations are shown but not added.</p>
+     <p class="hint">Confidence is Low until a product has 3 orders over 3 months, and High from 6 orders over 6 months. Service and survey jobs are left out. Use the same product name every time, or one product will show as two.</p>`;
+}
+
+function printReport() {
+  // Printed from a plain copy, because browsers cut off long pop-ups.
+  $("printArea").innerHTML = $("repBody").innerHTML;
+  const old = document.title; document.title = repName;   // becomes the suggested PDF file name
+  window.addEventListener("afterprint", () => { document.title = old; $("printArea").innerHTML = ""; }, { once: true });
+  window.print();
 }
 
 function openJob(j) {
@@ -229,7 +354,7 @@ async function importCsv(file) {
     const rec = Object.fromEntries(COLS.map(c => [c, null])); let err = "";
     map.forEach((c, k) => { let v = (r[k] || "").trim().replace(/^'(?=[=+\-@])/, ""); if (!c || !v) return;
       if (c.endsWith("_date") || c === "quote_valid_until") { const d = readDate(v); if (!d) err = `can't read the date "${v}"`; v = d; }
-      else if (c === "value_sar" || c === "quantity") { v = Number(v.replace(/SAR|[,\s]/gi,"")); if (!(v >= 0)) err = `${LABEL[c]} isn't a number`; }
+      else if (c === "value_sar" || c === "quantity" || c === "invoice_amount") { v = Number(v.replace(/SAR|[,\s]/gi,"")); if (!(v >= 0)) err = `${LABEL[c]} isn't a number`; }
       else if (c === "lost") { if (/^(lost|yes|y|true|1)$/i.test(v)) v = true; else if (/^(no|n|false|0|won|open|pending|active)$/i.test(v)) v = false; else err = `can't read the outcome "${v}"`; }
       else if (c === "sales_code") { v = v.slice(0,4).toUpperCase(); if (!codes.some(x => x.code === v)) err = `unknown sales code "${v}"`; }
       rec[c] = v; });
@@ -260,7 +385,7 @@ async function start(session) {
   }
   me = m.data; codes = c.data; $("loginErr").textContent = "";
   $("who").textContent = codeName(me.sales_code) + (admin() ? ", sees all jobs" : ", sees own jobs only");
-  $("fCode").hidden = $("importBtn").hidden = !admin();
+  $("fCode").hidden = $("importBtn").hidden = $("tgtBtn").hidden = !admin();
   $("fCode").innerHTML = `<option value="">All sales codes</option>` + codes.map(x => `<option value="${x.code}">${esc(codeName(x.code))}</option>`).join("");
   $("fText").value = ""; $("fMonth").innerHTML = "";
   $("fBasis").innerHTML = STAGE_DATE.map((d,i) => `<option value="${d}">by ${["inquiry","quotation","PO","delivery","installation","completion","invoice","payment"][i]} date</option>`).join("");
@@ -280,6 +405,9 @@ function init() {
   $("pwBtn").onclick = () => { $("pwForm").reset(); $("pwErr").textContent = ""; $("pwDlg").showModal(); };
   $("pwForm").onsubmit = async e => { e.preventDefault(); const { error } = await db.auth.updateUser({ password: e.target.pw.value }); if (error) $("pwErr").textContent = friendly(error); else $("pwDlg").close(); };
   $("newBtn").onclick = () => openJob();
+  $("tgtBtn").onclick = openTargets; $("tgtForm").onsubmit = saveTargets;
+  $("printBtn").onclick = printReport;
+  for (const b of document.querySelectorAll("[data-report]")) b.onclick = () => openReport(b.dataset.report);
   $("exportBtn").onclick = exportCsv; $("importBtn").onclick = () => $("file").click();
   $("file").onchange = async e => { const f = e.target.files[0]; if (f) await importCsv(f); e.target.value = ""; };
   for (const id of ["fCode","fMonth"]) $(id).onchange = draw;

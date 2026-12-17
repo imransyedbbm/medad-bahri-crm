@@ -19,15 +19,21 @@
       <select id="fBasis" aria-label="Month is based on"></select>
       <input id="fText" type="search" placeholder="Search client, vessel, number" aria-label="Search jobs">
       <span class="grow"></span>
-      <button id="importBtn">Import CSV</button><button id="exportBtn">Export CSV</button>
+      <button id="tgtBtn">Set targets</button><button id="importBtn">Import CSV</button><button id="exportBtn">Export CSV</button>
       <input id="file" type="file" accept=".csv" hidden>
     </section>
     <section id="cards"></section>
+    <section id="reports"><button data-report="weekly"><b>Weekly summary</b><small>Print or save as PDF</small></button><button data-report="monthly"><b>Monthly summary</b><small>Print or save as PDF</small></button><button data-report="stock"><b>Stock analysis</b><small>Plan what to hold</small></button></section>
     <section class="two"><div><h2 id="chartTitle"></h2><div id="chart"></div></div><dl id="stats"></dl></section>
+    <section id="targets"></section>
     <section><div class="listhead"><h2 id="listTitle"></h2><button id="clearBtn" hidden>Show all jobs</button></div>
       <div id="list"></div></section>
   </main></div>
 <dialog id="jobDlg"><form id="jobForm" novalidate></form></dialog>
+<dialog id="repDlg"><div class="repbar"><div id="repTools"></div><span class="grow"></span><button id="printBtn" class="primary">Print or save as PDF</button><button data-close>Close</button></div><article id="repBody" class="rep"></article></dialog>
+<article id="printArea" class="rep"></article>
+<dialog id="tgtDlg"><form id="tgtForm" novalidate><h2>Monthly sales targets (SAR)</h2><div id="tgtRows"></div><p class="err" id="tgtErr" role="alert"></p>
+  <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save targets</button></div></form></dialog>
 <dialog id="pwDlg"><form id="pwForm"><h2>Change password</h2>
   <label>New password<input name="pw" type="password" minlength="10" autocomplete="new-password" required></label>
   <p class="err" id="pwErr" role="alert"></p>
