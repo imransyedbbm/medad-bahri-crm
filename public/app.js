@@ -180,13 +180,15 @@ function tasks(set) {
   const late = a => a.filter(x => x.date < t).sort((a, b) => a.date.localeCompare(b.date)), soon = (a, d) => a.filter(x => x.date >= t && x.date <= plus(d)).sort((a, b) => a.date.localeCompare(b.date));
   return {
     overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
-    remind: [["Renewals", soon(renew, REMIND.renew), `No renewals are due in the next ${REMIND.renew} days. Enter the dates in the Renewals section of each job.`], ["Quotations expiring", soon(quote, REMIND.quote), `No quotations expire in the next ${REMIND.quote} days.`], ["Payments due", soon(pay, REMIND.pay), `No payments are due in the next ${REMIND.pay} days.`], ["Follow-ups", soon(follow, REMIND.follow), `No follow-ups are due in the next ${REMIND.follow} days.`]],
+    remind: [["Renewals", soon(renew, REMIND.renew), `No renewals are due in the next ${REMIND.renew} days. Enter the dates in the Renewals section of each job.`], ["Quotations expiring", soon(quote, REMIND.quote), `No quotations expire in the next ${REMIND.quote} days.`], ["Payments due", soon(pay, REMIND.pay), `No payments are due in the next ${REMIND.pay} days.`], ["Follow-ups", soon(follow, REMIND.follow), `No follow-ups are due in the next ${REMIND.follow} days.`],
+      // Listed for planning, but not counted as a reminder yet
+      ["Later renewals", renew.filter(x => x.date > plus(REMIND.renew)).sort((a, b) => a.date.localeCompare(b.date)), `No renewals are entered beyond the next ${REMIND.renew} days.`, true]],
   };
 }
 function drawTasks(set) {
   const all = tasks(set);
-  for (const k of ["overdue", "remind"]) { const n = sum(all[k], s => s[1].length); $(k + "Btn").classList.toggle("on", n > 0);
-    $(k + "Btn").innerHTML = `<b>${k === "overdue" ? "Overdue" : "Reminders"}: ${n}</b><small>${all[k].filter(s => s[1].length).map(s => `${s[0]} ${s[1].length}`).join(", ") || "Nothing due"}</small>`; }
+  for (const k of ["overdue", "remind"]) { const now = all[k].filter(s => !s[3]), later = all[k].find(s => s[3])?.[1].length || 0, n = sum(now, s => s[1].length); $(k + "Btn").classList.toggle("on", n > 0);
+    $(k + "Btn").innerHTML = `<b>${k === "overdue" ? "Overdue" : "Reminders"}: ${n}</b><small>${now.filter(s => s[1].length).map(s => `${s[0]} ${s[1].length}`).join(", ") || "Nothing due"}${later ? `. ${count(later, "renewal")} later` : ""}</small>`; }
 }
 function openTasks(k) { const s = tasks(scope())[k], first = s.findIndex(x => x[1].length); box = { k, tab: Math.max(0, first) }; drawBox(); if (!$("boxDlg").open) $("boxDlg").showModal(); $("boxDlg").scrollTop = 0; }
 function drawTaskBox() {
@@ -379,7 +381,7 @@ function openJob(j) {
   f.innerHTML = `<h2>${isNew ? "New inquiry" : esc(j.client) + ": " + STAGES[j.stage]}</h2>
     ${isNew || $("repDlg").open ? "" : `<button type="button" id="clientBtn">See all business with this client</button>`}
     <p class="hint">The job moves to a stage when you enter that step's date.</p>` +
-    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}</fieldset>` + (g !== "Job" ? "" :
+    Object.entries(FIELDS).map(([g,fs]) => `<fieldset><legend>${g}</legend>${fs.map(input).join("")}${g === "Renewals" ? `<p class="hint full">Each one appears under Reminders ${REMIND.renew} days before its date. Until then it is listed under Later renewals.</p>` : ""}</fieldset>` + (g !== "Job" ? "" :
       `<fieldset class="items"><legend>Items</legend><div id="itemRows">${(itemsOf(j).length ? itemsOf(j) : [{}]).map(itemRow).join("")}</div>${itemsReady ? `<div class="itemfoot"><button type="button" id="addItem">Add another item</button><span id="itemSum"></span></div>` : ""}</fieldset>`)).join("") +
     `<fieldset><legend>Outcome</legend><label class="check"><input type="checkbox" name="lost" ${j.lost?"checked":""}> Job lost</label>
      <label>Reason lost<select name="lost_reason"><option value=""></option>${[...new Set([...REASONS, j.lost_reason].filter(Boolean))].map(r => `<option ${r===j.lost_reason?"selected":""}>${esc(r)}</option>`).join("")}</select></label>
