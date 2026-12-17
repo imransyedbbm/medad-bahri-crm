@@ -24,7 +24,7 @@ const RENEW = FIELDS.Renewals.map(f => f[0]);
 const FORM_COLS = [...ALL.map(f => f[0]), "lost", "lost_reason", "notes"];
 const COLS = [...FORM_COLS, "equipment", "product", "quantity", "items"];
 
-let db, me, codes = [], jobs = [], box = null, loaded = false, loadErr = false, targets = [], itemsReady = false, refreshReport = null;
+let db, me, codes = [], jobs = [], box = null, loaded = false, loadErr = false, targets = [], itemsReady = false, refreshReport = null, view = "table";
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const today = () => iso(new Date());
@@ -40,7 +40,7 @@ const clientKey = j => squash(j.client).toLowerCase();
 // A job's items. Jobs saved before items existed show their single equipment as one item.
 const itemsOf = j => Array.isArray(j.items) && j.items.length ? j.items : j.equipment || j.product || j.quantity != null ? [{ equipment: j.equipment || "Others", product: j.product, quantity: j.quantity, unit_price: null }] : [];
 const equipList = j => [...new Set(itemsOf(j).map(i => i.equipment))].join(", ");
-const itemText = i => `${i.equipment}${i.product ? ` ${i.product}` : ""}${i.quantity != null ? ` × ${i.quantity}` : ""}`;
+const itemText = i => `${i.equipment}${i.product && squash(i.product).toLowerCase() !== i.equipment.toLowerCase() ? ` ${i.product}` : ""}${i.quantity != null ? ` × ${i.quantity}` : ""}`;
 const itemsToCell = a => a.map(i => [i.equipment, i.product, i.quantity, i.unit_price].map(v => squash(v ?? "").replace(/\|/g, "/")).join(" | ")).join("\n");
 const itemsTotal = a => a.length && a.every(i => i.unit_price != null && i.quantity != null) ? Math.round(sum(a, i => i.quantity * i.unit_price) * 100) / 100 : null;
 function itemsProblem(a) {
@@ -116,7 +116,8 @@ function scope() {
   return jobs.filter(j => (!c || j.sales_code === c) && (!m || (j[b] || "").startsWith(m)) &&
     (!q || [j.client,j.vessel,j.job_no,j.quote_no,j.po_no,j.invoice_no,...itemsOf(j).flatMap(i => [i.product, i.equipment])].some(v => (v||"").toLowerCase().includes(q))));
 }
-const PICK = { won, lost: j => j.lost, alerts: j => alerts(j).length > 0 };
+const PICK = { won, lost: j => j.lost };
+const PIE = ["#d99a16","#2f7fd1","#8a5cc6","#d9604a","#239560","#c23f7c","#0f9fa8"];   // one colour per stage after inquiry
 
 function draw() {
   const basis = $("fBasis").value, keep = $("fMonth").value;
@@ -132,26 +133,73 @@ function draw() {
   drawTargets();
 
   const n = set.length, pct = (a,b) => b ? Math.round(a/b*100) + "%" : "–";
-  $("chartTitle").textContent = "Jobs reaching each stage, as a share of inquiries" + ($("fCode").value ? ": " + codeName($("fCode").value) : "");
-  $("chart").innerHTML = STAGES.slice(1).map((s,i) => { const c = set.filter(j => j.stage >= i+1).length;
-    return `<div class="row"><span>${s}</span><div><i style="width:${n ? c/n*100 : 0}%"></i></div><em>${c} (${pct(c,n)})</em></div>`; }).join("");
+  drawTasks(set);
+  $("chartTitle").textContent = "Stages reached after inquiry" + ($("fCode").value ? ": " + codeName($("fCode").value) : "");
+  const reached = STAGES.slice(1).map((s, i) => set.filter(j => j.stage >= i + 1).length), slices = reached.reduce((a, b) => a + b, 0);
+  let turn = 0;
+  $("chart").innerHTML = `<svg viewBox="0 0 100 100" role="img" aria-label="Pie chart of stages reached"><circle cx="50" cy="50" r="50" fill="#dfe6eb"/>${reached.map((c, i) => { if (!c) return ""; const a = turn, b = turn += c / slices * 2 * Math.PI;
+      if (c === slices) return `<circle cx="50" cy="50" r="50" fill="${PIE[i]}"/>`;
+      const at = x => `${(50 + 50 * Math.sin(x)).toFixed(3)} ${(50 - 50 * Math.cos(x)).toFixed(3)}`;
+      return `<path d="M50 50L${at(a)}A50 50 0 ${b - a > Math.PI ? 1 : 0} 1 ${at(b)}Z" fill="${PIE[i]}"/>`; }).join("")}</svg>
+    <div><ul>${reached.map((c, i) => `<li><i style="background:${PIE[i]}"></i>${STAGES[i + 1]}: ${c} (${pct(c, n)} of inquiries)</li>`).join("")}</ul><p class="hint">A job counts in every stage it has reached, so the percentages don't add up to 100%.</p></div>`;
 
   const quoted = set.filter(j => j.stage >= 1), w = set.filter(won).length, l = quoted.filter(j => j.lost).length;
-  const open = set.filter(j => j.stage === 1 && !j.lost), unpaid = set.filter(unpaidJob), late = set.filter(lateJob), al = set.filter(PICK.alerts);
+  const open = set.filter(j => j.stage === 1 && !j.lost), unpaid = set.filter(unpaidJob), late = set.filter(lateJob);
   const st = (a,b,c="") => `<div><dt>${a}</dt><dd>${b} <small>${c}</small></dd></div>`;
   $("stats").innerHTML = st("Open quotations", sar(total(open)), count(open.length, "job")) + st("Win rate", pct(w,w+l), `${w} of ${w+l} decided`) +
-    st("Conversion rate", pct(w,quoted.length), `${w} of ${quoted.length} quoted`) + st("Unpaid invoices", sar(sum(unpaid, billed)), count(unpaid.length, "job")) + st("Overdue payments", sar(sum(late, billed)), count(late.length, "job")) +
-    `<div><dt>Needs attention</dt><dd><button data-pick="alerts" aria-haspopup="dialog">${count(al.length, "job")}</button></dd></div>`;
+    st("Conversion rate", pct(w,quoted.length), `${w} of ${quoted.length} quoted`) + st("Unpaid invoices", sar(sum(unpaid, billed)), count(unpaid.length, "job")) + st("Overdue payments", sar(sum(late, billed)), count(late.length, "job"));
 
   if ($("boxDlg").open) drawBox();
   if ($("repDlg").open && refreshReport) refreshReport();
   const list = set;
   $("listTitle").textContent = `All jobs (${list.length})`;
-  $("list").innerHTML = !list.length ? `<p class="empty">${jobs.length ? "No jobs match these filters." : "No jobs yet. Use New inquiry to add the first one."}</p>` :
+  for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", b.dataset.view === view);
+  $("list").innerHTML = !list.length ? `<p class="empty">${jobs.length ? "No jobs match these filters." : "No jobs yet. Use New inquiry to add the first one."}</p>` : view === "steps" ? list.map(stepCard).join("") :
     `<table><thead><tr><th>Client</th><th>Vessel and port</th><th>Equipment</th><th>Sales code</th><th>Inquiry date</th><th>Stage</th><th class="num">Value</th></tr></thead><tbody>` +
     list.map(j => `<tr><td><button data-job="${j.id}">${esc(j.client)}</button><small>${esc(j.job_no)}</small></td><td>${esc(j.vessel)}<small>${esc(j.port)}</small></td>
       <td>${itemsOf(j).slice(0, 3).map(i => `${esc(i.equipment)}<small>${esc(i.product)}${i.quantity != null ? " × " + esc(i.quantity) : ""}</small>`).join("")}${itemsOf(j).length > 3 ? `<small>and ${itemsOf(j).length - 3} more</small>` : ""}</td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
       <td>${STAGES[j.stage]}${j.lost ? ` <span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}${alerts(j).map(a => `<span class="flag">${a}</span>`).join("")}</td><td class="num">${sar(j.value_sar)}</td></tr>`).join("") + "</tbody></table>";
+}
+
+// One job as a line of steps
+const STEP_REF = [ "job_no", "quote_no", "po_no", , , , "invoice_no" ];
+function stepCard(j) {
+  return `<article class="job"><div class="jobhead"><div><button class="link" data-job="${j.id}">${esc(j.client)}</button>${j.vessel ? ", " + esc(j.vessel) : ""}<p class="hint">${esc([itemsOf(j).map(itemText).join(", "), j.port].filter(Boolean).join(". "))}${itemsOf(j).length || j.port ? ". " : ""}${sar(j.value_sar)}. Sales: ${esc(codeName(j.sales_code))}</p></div>${j.lost ? `<span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}</div>
+    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span></li>`).join("")}</ol>
+    <p class="next">${alerts(j).map(a => `<span class="flag">${a}</span>`).join("") || (j.follow_up_date && j.stage < 7 && !j.lost ? "Next follow-up " + nice(j.follow_up_date) : `<span class="hint">Nothing due</span>`)}</p></article>`;
+}
+
+// ---------- Overdue and reminders ----------
+const REMIND = { quote: 14, pay: 7, follow: 7, renew: 60 };   // how many days ahead each reminder appears
+function tasks(set) {
+  const t = today(), live = set.filter(j => !j.lost);
+  const quote = live.filter(j => j.stage === 1 && j.quote_valid_until).map(j => ({ j, what: `Quotation ${j.quote_no || ""}`, date: j.quote_valid_until, amount: Number(j.value_sar) }));
+  const pay = live.filter(j => unpaidJob(j) && j.invoice_due_date).map(j => ({ j, what: `Invoice ${j.invoice_no || ""}`, date: j.invoice_due_date, amount: billed(j) }));
+  const follow = live.filter(j => j.stage < 7 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
+  const renew = live.flatMap(j => RENEW.filter(r => j[r]).map(r => ({ j, what: LABEL[r], date: j[r], amount: null })));
+  const late = a => a.filter(x => x.date < t).sort((a, b) => a.date.localeCompare(b.date)), soon = (a, d) => a.filter(x => x.date >= t && x.date <= plus(d)).sort((a, b) => a.date.localeCompare(b.date));
+  return {
+    overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
+    remind: [["Renewals", soon(renew, REMIND.renew), `No renewals are due in the next ${REMIND.renew} days. Enter the dates in the Renewals section of each job.`], ["Quotations expiring", soon(quote, REMIND.quote), `No quotations expire in the next ${REMIND.quote} days.`], ["Payments due", soon(pay, REMIND.pay), `No payments are due in the next ${REMIND.pay} days.`], ["Follow-ups", soon(follow, REMIND.follow), `No follow-ups are due in the next ${REMIND.follow} days.`]],
+  };
+}
+function drawTasks(set) {
+  const all = tasks(set);
+  for (const k of ["overdue", "remind"]) { const n = sum(all[k], s => s[1].length); $(k + "Btn").classList.toggle("on", n > 0);
+    $(k + "Btn").innerHTML = `<b>${k === "overdue" ? "Overdue" : "Reminders"}: ${n}</b><small>${all[k].filter(s => s[1].length).map(s => `${s[0]} ${s[1].length}`).join(", ") || "Nothing due"}</small>`; }
+}
+function openTasks(k) { const s = tasks(scope())[k], first = s.findIndex(x => x[1].length); box = { k, tab: Math.max(0, first) }; drawBox(); if (!$("boxDlg").open) $("boxDlg").showModal(); $("boxDlg").scrollTop = 0; }
+function drawTaskBox() {
+  const t = today(), secs = tasks(scope())[box.k], [name, list, none] = secs[box.tab], od = box.k === "overdue", money = list.some(x => x.amount !== null);
+  $("boxHead").innerHTML = `<h2>${od ? "Overdue" : "Reminders"}: ${name.toLowerCase()}, ${list.length}${money ? ", " + sar(sum(list, x => x.amount || 0)) : ""}</h2>` + filterNote();
+  $("boxTabs").innerHTML = secs.map((s, i) => `<button data-tab="${i}" aria-pressed="${i === box.tab}">${s[0]} (${s[1].length})</button>`).join("");
+  $("boxBody").innerHTML = !list.length ? `<p class="empty">${none}</p>` : `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Contact</th><th>What</th>${money ? `<th class="num">Amount</th>` : ""}<th>Due</th><th>${od ? "Overdue by" : "Due in"}</th></tr></thead><tbody>` + list.map(x => { const d = Math.abs(days(x.date, t));
+    return `<tr><td><button data-job="${x.j.id}">${esc(x.j.client)}</button></td>` + [["Vessel", esc(x.j.vessel)], ["Sales", esc(x.j.sales_code)], ["Contact", esc([x.j.contact_name, x.j.contact_phone].filter(Boolean).join(", "))], ["What", esc(x.what)], ...(money ? [["Amount", sar(x.amount || 0)]] : []), ["Due", `<span class="nowrap">${nice(x.date)}</span>`],
+      [od ? "Overdue by" : "Due in", `<span class="nowrap${od ? d >= 30 ? " isLost" : " flag" : ""}">${!od && !d ? "Today" : count(d, "day")}${od && d >= 30 ? ` (${d >= 90 ? 90 : d >= 60 ? 60 : 30}+)` : ""}</span>`]].map(([l, v]) => `<td data-l="${l}"${l === "Amount" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>"; }).join("") + "</tbody></table>";
+}
+function filterNote() {
+  const f = [$("fCode").value && codeName($("fCode").value), $("fMonth").value && `${monthName($("fMonth").value)} ${$("fBasis").selectedOptions[0].textContent}`, $("fText").value.trim() && `search "${$("fText").value.trim()}"`].filter(Boolean);
+  return f.length ? `<p class="hint">Filtered by ${esc(f.join(", "))}</p>` : "";
 }
 
 // ---------- Pop-up list behind each box ----------
@@ -159,17 +207,17 @@ const BOX_TITLE = ["Inquiries received","Quotations submitted","POs received","J
 const BOX_DATE = ["Inquiry date","Quoted on","PO date","Delivered on","Installed on","Completed on","Invoiced on","Paid on"];
 function openBox(k) { box = { k, now: false }; drawBox(); if (!$("boxDlg").open) $("boxDlg").showModal(); $("boxDlg").scrollTop = 0; }
 function drawBox() {
+  if (box.k === "overdue" || box.k === "remind") return drawTaskBox();
   const { k, now } = box, n = PICK[k] ? -1 : +k, set = scope();
   const all = set.filter(PICK[k] || (j => j.stage >= n)), here = set.filter(j => j.stage === n && !j.lost), list = now ? here : all;
-  const title = { won: "Orders won", lost: "Jobs lost", alerts: "Jobs needing attention" }[k] || (now ? `Now at ${STAGES[n]}` : BOX_TITLE[n]);
-  const key = { won: "po_date", lost: "lost_date" }[k] || STAGE_DATE[n], head = { won: "PO date", lost: "Lost on", alerts: "What is due" }[k] || BOX_DATE[n];
-  const filters = [$("fCode").value && codeName($("fCode").value), $("fMonth").value && `${monthName($("fMonth").value)} ${$("fBasis").selectedOptions[0].textContent}`, $("fText").value.trim() && `search "${$("fText").value.trim()}"`].filter(Boolean);
-  $("boxHead").innerHTML = `<h2>${title}: ${count(list.length, "job")}, ${sar(total(list))}</h2>` + (filters.length ? `<p class="hint">Filtered by ${esc(filters.join(", "))}</p>` : "");
+  const title = { won: "Orders won", lost: "Jobs lost" }[k] || (now ? `Now at ${STAGES[n]}` : BOX_TITLE[n]);
+  const key = { won: "po_date", lost: "lost_date" }[k] || STAGE_DATE[n], head = { won: "PO date", lost: "Lost on" }[k] || BOX_DATE[n];
+  $("boxHead").innerHTML = `<h2>${title}: ${count(list.length, "job")}, ${sar(total(list))}</h2>` + filterNote();
   $("boxTabs").innerHTML = n < 0 ? "" : `<button data-now="" aria-pressed="${!now}">All that reached this stage (${all.length})</button><button data-now="1" aria-pressed="${now}">At this stage now (${here.length})</button>`;
   $("boxBody").innerHTML = !list.length ? `<p class="empty">No jobs to show.</p>` :
     `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Port</th><th>Equipment</th><th class="num">Value</th><th>Current stage</th><th>${head}</th></tr></thead><tbody>` + list.map(j =>
     `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", esc(j.sales_code)], ["Port", esc(j.port)], ["Equipment", esc(equipList(j))], ["Value", sar(j.value_sar)],
-      ["Current stage", STAGES[j.stage] + (j.lost ? ` <span class="isLost">(Lost: ${esc(j.lost_reason)})</span>` : "")], [head, k === "alerts" ? alerts(j).map(a => `<span class="flag">${a}</span>`).join("") : `<span class="nowrap">${nice(j[key])}</span>`]]
+      ["Current stage", STAGES[j.stage] + (j.lost ? ` <span class="isLost">(Lost: ${esc(j.lost_reason)})</span>` : "")], [head, `<span class="nowrap">${nice(j[key])}</span>`]]
       .map(([l, v]) => `<td data-l="${l}"${l === "Value" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
 }
 
@@ -500,6 +548,7 @@ function init() {
   $("pwForm").onsubmit = async e => { e.preventDefault(); const { error } = await db.auth.updateUser({ password: e.target.pw.value }); if (error) $("pwErr").textContent = friendly(error); else $("pwDlg").close(); };
   $("newBtn").onclick = () => openJob();
   $("tgtBtn").onclick = openTargets; $("tgtForm").onsubmit = saveTargets;
+  $("overdueBtn").onclick = () => openTasks("overdue"); $("remindBtn").onclick = () => openTasks("remind");
   $("printBtn").onclick = printReport;
   for (const b of document.querySelectorAll("[data-report]")) b.onclick = () => openReport(b.dataset.report);
   $("exportBtn").onclick = exportCsv; $("importBtn").onclick = () => $("file").click();
@@ -510,6 +559,9 @@ function init() {
   document.addEventListener("click", e => {
     const p = e.target.closest("[data-pick]"), j = e.target.closest("[data-job]");
     const tab = e.target.closest("[data-now]"), cl = e.target.closest("[data-client]");
+    const tb = e.target.closest("[data-tab]"), vw = e.target.closest("[data-view]");
+    if (tb) { box.tab = +tb.dataset.tab; drawBox(); document.querySelector(`[data-tab="${box.tab}"]`).focus(); }
+    if (vw) { view = vw.dataset.view; draw(); }
     if (cl) { $("repPick").value = cl.dataset.client; $("repPick").onchange(); }
     if (p) openBox(p.dataset.pick);
     if (tab) { box.now = !!tab.dataset.now; drawBox(); document.querySelector(`[data-now="${tab.dataset.now}"]`).focus(); }
