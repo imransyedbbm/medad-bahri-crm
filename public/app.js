@@ -559,7 +559,23 @@ async function start(session) {
   $("app").hidden = false; await load();
 }
 
+// Show or hide button on every password box (sign-in and change password)
+const EYE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A11 11 0 0 1 12 5c7 0 11 7 11 7a18 18 0 0 1-3.2 4M6.1 6.1A18 18 0 0 0 1 12s4 7 11 7a10.9 10.9 0 0 0 5.9-1.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+function addEyes() {
+  for (const box of document.querySelectorAll('input[type=password]')) {
+    const wrap = document.createElement("span"); wrap.className = "pwwrap"; box.before(wrap); wrap.append(box);
+    const b = document.createElement("button"); b.type = "button"; b.className = "eye"; b.innerHTML = EYE; b.setAttribute("aria-label", "Show password"); b.setAttribute("aria-pressed", "false");
+    b.onclick = e => { e.preventDefault(); const show = box.type === "password"; box.type = show ? "text" : "password"; b.innerHTML = show ? EYE_OFF : EYE;
+      b.setAttribute("aria-label", show ? "Hide password" : "Show password"); b.setAttribute("aria-pressed", String(show)); box.focus(); };
+    box.form?.addEventListener("submit", () => { box.type = "password"; b.innerHTML = EYE; b.setAttribute("aria-pressed", "false"); }, true);
+    box.form?.addEventListener("reset", () => { box.type = "password"; b.innerHTML = EYE; b.setAttribute("aria-pressed", "false"); });
+    wrap.append(b);
+  }
+}
+
 function init() {
+  addEyes();
   const cfg = window.CRM_CONFIG;
   if (!cfg || cfg.url.includes("YOUR-PROJECT")) { $("login").hidden = false; $("loginErr").textContent = "Setup isn't finished: add your Supabase address and key to config.js."; $("loginForm").querySelector("button").disabled = true; return; }
   db = supabase.createClient(cfg.url, cfg.key);
