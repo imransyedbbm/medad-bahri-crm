@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const STAGES = ["Inquiry","Quotation","PO received","Delivery","Installation","Completed","Invoiced","Payment collected"];
-const STAGE_DATE = ["inquiry_date","quote_date","po_date","delivery_date","installation_date","completed_date","invoice_date","payment_date"];
+const STAGES = ["Inquiry","Quotation","PO received","Supplier PO","Delivery","Installation","Completed","Invoiced","Payment collected"];
+const STAGE_DATE = ["inquiry_date","quote_date","po_date","supplier_po_date","delivery_date","installation_date","completed_date","invoice_date","payment_date"];
 // Edit these three lists to change the suggestions in the form.
 const PORTS = ["Jeddah","Dammam","Yanbu","Jubail","Ras Tanura","Jizan","King Abdullah Port"];
 const EQUIPMENT = ["GMDSS","Radar","ECDIS","VDR / S-VDR","AIS","Gyro compass","Autopilot","Echo sounder","Satcom","VHF / MF-HF radio","BNWAS","CCTV","Service / survey","Others"];
@@ -13,7 +13,7 @@ const FIELDS = {
     ["contact_name","Contact name","text","wide"],["contact_phone","Contact phone","text","wide"]],
   "Quotation and PO": [["quote_no","Quotation no."],["quote_date","Quoted on","step"],["quote_valid_until","Valid until","date"],["follow_up_date","Next follow-up","date"],
     ["po_no","Client PO no."],["po_date","PO received on","step"]],
-  "Supplier PO": [["supplier_po","Supplier PO initiated","yesno"],["supplier_po_no","Supplier PO no.","text","wide"]],
+  "Supplier PO": [["supplier_po","Supplier PO initiated","yesno"],["supplier_po_no","Supplier PO no."],["supplier_po_date","Supplier PO date","step"]],
   "Delivery to payment": [["delivery_date","Delivered on","step"],["installation_date","Installed on","step"],["completed_date","Completed on","step"],["invoice_no","Invoice no."],
     ["invoice_date","Invoiced on","step"],["invoice_amount","Invoice amount (SAR)","number"],["invoice_due_date","Payment due by","date"],["payment_date","Payment collected on","step"]],
   "Renewals": [["amc_due_date","AMC expiry","date"],["gmdss_due_date","GMDSS radio survey","date"],["vdr_due_date","VDR performance test","date"],["ais_due_date","AIS test","date"]],
@@ -54,7 +54,7 @@ const days = (a, b) => Math.round((new Date(b + "T12:00") - new Date(a + "T12:00
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const billed = j => Number(j.invoice_amount ?? j.value_sar);
 const sum = (a, f) => a.reduce((s, j) => s + f(j), 0);
-const unpaidJob = j => j.stage === 6 && !j.lost;
+const unpaidJob = j => j.stage === 7 && !j.lost;
 // A payment is owed once a due date is entered, with or without an invoice date, until it is collected.
 const owedJob = j => !j.lost && !j.payment_date && !!j.invoice_due_date;
 const lateJob = j => owedJob(j) && j.invoice_due_date < today();
@@ -75,7 +75,7 @@ const friendly = e => {
 function alerts(j) {
   if (j.lost) return [];
   const out = [], t = today();
-  if (j.stage < 7 && j.follow_up_date && j.follow_up_date < t) out.push("Follow-up overdue since " + nice(j.follow_up_date));
+  if (j.stage < 8 && j.follow_up_date && j.follow_up_date < t) out.push("Follow-up overdue since " + nice(j.follow_up_date));
   if (j.stage === 1 && j.quote_valid_until) {
     if (j.quote_valid_until < t) out.push("Quote expired " + nice(j.quote_valid_until));
     else if (j.quote_valid_until <= plus(14)) out.push("Quote expires " + nice(j.quote_valid_until));
@@ -120,7 +120,7 @@ function scope() {
     (!q || [j.client,j.vessel,j.job_no,j.quote_no,j.po_no,j.invoice_no,...itemsOf(j).flatMap(i => [i.product, i.equipment])].some(v => (v||"").toLowerCase().includes(q))));
 }
 const PICK = { won, lost: j => j.lost };
-const PIE = ["#d99a16","#2f7fd1","#8a5cc6","#d9604a","#239560","#c23f7c","#0f9fa8"];   // one colour per stage after inquiry
+const PIE = ["#d99a16","#2f7fd1","#6b7f12","#8a5cc6","#d9604a","#239560","#c23f7c","#0f9fa8"];   // one colour per stage after inquiry
 
 function draw() {
   const basis = $("fBasis").value, keep = $("fMonth").value;
@@ -165,11 +165,11 @@ function draw() {
 }
 
 // One job as a line of steps
-const STEP_REF = [ "job_no", "quote_no", "po_no", , , , "invoice_no" ];
+const STEP_REF = [ "job_no", "quote_no", "po_no", "supplier_po_no", , , , "invoice_no" ];
 function stepCard(j) {
   return `<article class="job"><div class="jobhead"><div><button class="link" data-job="${j.id}">${esc(j.client)}</button>${j.vessel ? ", " + esc(j.vessel) : ""}<p class="hint">${esc([itemsOf(j).map(itemText).join(", "), j.port].filter(Boolean).join(". "))}${itemsOf(j).length || j.port ? ". " : ""}${sar(j.value_sar)}. Sales: ${esc(codeName(j.sales_code))}</p></div>${j.lost ? `<span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}</div>
-    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span>${i === 2 && j.stage >= 2 ? `<span>${j.supplier_po_no ? "Supplier PO " + esc(j.supplier_po_no) : j.supplier_po ? "Supplier PO raised" : "Supplier PO not raised"}</span>` : ""}</li>`).join("")}</ol>
-    <p class="next">${alerts(j).map(a => `<span class="flag">${a}</span>`).join("") || (j.follow_up_date && j.stage < 7 && !j.lost ? "Next follow-up " + nice(j.follow_up_date) : `<span class="hint">Nothing due</span>`)}</p></article>`;
+    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span>${i === 3 && j.stage === 2 ? `<span class="flag">Not raised yet</span>` : ""}</li>`).join("")}</ol>
+    <p class="next">${alerts(j).map(a => `<span class="flag">${a}</span>`).join("") || (j.follow_up_date && j.stage < 8 && !j.lost ? "Next follow-up " + nice(j.follow_up_date) : `<span class="hint">Nothing due</span>`)}</p></article>`;
 }
 
 // ---------- Overdue and reminders ----------
@@ -178,7 +178,7 @@ function tasks(set) {
   const t = today(), live = set.filter(j => !j.lost);
   const quote = live.filter(j => j.stage === 1 && j.quote_valid_until).map(j => ({ j, what: `Quotation ${j.quote_no || ""}`, date: j.quote_valid_until, amount: Number(j.value_sar) }));
   const pay = live.filter(owedJob).map(j => ({ j, what: j.invoice_date ? `Invoice ${j.invoice_no || ""}` : "Payment, not invoiced yet", date: j.invoice_due_date, amount: billed(j) }));
-  const follow = live.filter(j => j.stage < 7 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
+  const follow = live.filter(j => j.stage < 8 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
   const addDays = (d, n) => { const x = new Date(d + "T12:00"); x.setDate(x.getDate() + n); return iso(x); };
   const supp = live.filter(j => j.stage === 2 && j.po_date && !j.supplier_po).map(j => ({ j, what: `Supplier PO not raised (client PO ${j.po_no || ""})`, date: addDays(j.po_date, 3), amount: Number(j.value_sar) }));
   const renew = live.flatMap(j => RENEW.filter(r => j[r]).map(r => ({ j, what: LABEL[r], date: j[r], amount: null })));
@@ -210,8 +210,8 @@ function filterNote() {
 }
 
 // ---------- Pop-up list behind each box ----------
-const BOX_TITLE = ["Inquiries received","Quotations submitted","POs received","Jobs delivered","Jobs installed","Jobs completed","Jobs invoiced","Payments collected"];
-const BOX_DATE = ["Inquiry date","Quoted on","PO date","Delivered on","Installed on","Completed on","Invoiced on","Paid on"];
+const BOX_TITLE = ["Inquiries received","Quotations submitted","POs received","Supplier POs raised","Jobs delivered","Jobs installed","Jobs completed","Jobs invoiced","Payments collected"];
+const BOX_DATE = ["Inquiry date","Quoted on","PO date","Supplier PO date","Delivered on","Installed on","Completed on","Invoiced on","Paid on"];
 function openBox(k) { box = { k, now: false }; drawBox(); if (!$("boxDlg").open) $("boxDlg").showModal(); $("boxDlg").scrollTop = 0; }
 function drawBox() {
   if (box.k === "overdue" || box.k === "remind") return drawTaskBox();
@@ -361,7 +361,7 @@ function stockReport(cover) {
   for (const j of goods) for (const i of itemsOf(j).filter(x => isGoods(x) && usable(x))) {
     const name = item(i), k = name.toLowerCase(), q = Number(i.quantity);
     const p = by.get(k) || by.set(k, { name, sold: 0, orders: new Set(), installed: 0, owed: 0, quoted: 0 }).get(k);
-    if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders.add(j.id); } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2) p.owed += q; }
+    if (won(j)) { if (dateWon(j) >= from) { p.sold += q; p.orders.add(j.id); } if (j.installation_date && j.installation_date >= from) p.installed += q; if (j.stage === 2 || j.stage === 3) p.owed += q; }
     else if (j.stage === 1) p.quoted += q;
   }
   const num = n => String(Math.round(n * 10) / 10);
@@ -423,7 +423,9 @@ function openJob(j) {
     if (badEl) { $("jobErr").textContent = `${LABEL[badEl.name]} is incomplete or not valid.`; badEl.focus(); return; }
     const rec = {};
     for (const c of FORM_COLS) { const el = f.elements[c]; rec[c] = c === "lost" ? el.checked : el.value.trim() || null; }
-    rec.supplier_po = rec.supplier_po_no ? true : rec.supplier_po === "true" ? true : rec.supplier_po === "false" ? false : null;
+    // No always wins. Otherwise a number or date means the supplier PO has been raised.
+    if (rec.supplier_po === "false") Object.assign(rec, { supplier_po: false, supplier_po_no: null, supplier_po_date: null });
+    else rec.supplier_po = rec.supplier_po === "true" || !!(rec.supplier_po_no || rec.supplier_po_date) ? true : null;
     if (!admin()) delete rec.sales_code;
     if (!rec.lost) rec.lost_reason = null;
     rec.value_sar = rec.value_sar || 0;
@@ -553,7 +555,7 @@ async function start(session) {
   $("fCode").hidden = $("importBtn").hidden = $("tgtBtn").hidden = !admin();
   $("fCode").innerHTML = `<option value="">All sales codes</option>` + codes.map(x => `<option value="${x.code}">${esc(codeName(x.code))}</option>`).join("");
   $("fText").value = ""; $("fMonth").innerHTML = "";
-  $("fBasis").innerHTML = STAGE_DATE.map((d,i) => `<option value="${d}">by ${["inquiry","quotation","PO","delivery","installation","completion","invoice","payment"][i]} date</option>`).join("");
+  $("fBasis").innerHTML = STAGE_DATE.map((d,i) => `<option value="${d}">by ${["inquiry","quotation","PO","supplier PO","delivery","installation","completion","invoice","payment"][i]} date</option>`).join("");
   $("app").hidden = false; await load();
 }
 
