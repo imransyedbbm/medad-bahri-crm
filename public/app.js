@@ -168,7 +168,7 @@ function draw() {
 const STEP_REF = [ "job_no", "quote_no", "po_no", "supplier_po_no", , , , "invoice_no" ];
 function stepCard(j) {
   return `<article class="job"><div class="jobhead"><div><button class="link" data-job="${j.id}">${esc(j.client)}</button>${j.vessel ? ", " + esc(j.vessel) : ""}<p class="hint">${esc([itemsOf(j).map(itemText).join(", "), j.port].filter(Boolean).join(". "))}${itemsOf(j).length || j.port ? ". " : ""}${sar(j.value_sar)}. Sales: ${esc(codeName(j.sales_code))}</p></div>${j.lost ? `<span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}</div>
-    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span>${i === 3 && j.stage === 2 ? `<span class="flag">Not raised yet</span>` : ""}</li>`).join("")}</ol>
+    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span>${i === 3 && j.stage === 2 ? (j.supplier_po === false ? `<span>Not needed</span>` : `<span class="flag">Not raised yet</span>`) : ""}</li>`).join("")}</ol>
     <p class="next">${alerts(j).map(a => `<span class="flag">${a}</span>`).join("") || (j.follow_up_date && j.stage < 8 && !j.lost ? "Next follow-up " + nice(j.follow_up_date) : `<span class="hint">Nothing due</span>`)}</p></article>`;
 }
 
@@ -180,11 +180,11 @@ function tasks(set) {
   const pay = live.filter(owedJob).map(j => ({ j, what: j.invoice_date ? `Invoice ${j.invoice_no || ""}` : "Payment, not invoiced yet", date: j.invoice_due_date, amount: billed(j) }));
   const follow = live.filter(j => j.stage < 8 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
   const addDays = (d, n) => { const x = new Date(d + "T12:00"); x.setDate(x.getDate() + n); return iso(x); };
-  const supp = live.filter(j => j.stage === 2 && j.po_date && !j.supplier_po).map(j => ({ j, what: `Supplier PO not raised (client PO ${j.po_no || ""})`, date: addDays(j.po_date, 3), amount: Number(j.value_sar) }));
+  const supp = live.filter(j => j.stage === 2 && j.po_date && j.supplier_po == null).map(j => ({ j, what: `Supplier PO not raised (client PO ${j.po_no || ""})`, date: addDays(j.po_date, 3), amount: Number(j.value_sar) }));
   const renew = live.flatMap(j => RENEW.filter(r => j[r]).map(r => ({ j, what: LABEL[r], date: j[r], amount: null })));
   const late = a => a.filter(x => x.date < t).sort((a, b) => a.date.localeCompare(b.date)), soon = (a, d) => a.filter(x => x.date >= t && x.date <= plus(d)).sort((a, b) => a.date.localeCompare(b.date));
   return {
-    overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Supplier POs", late(supp), "Every won job has its supplier PO raised within 3 days."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
+    overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Supplier POs", late(supp), "No supplier PO is pending. Jobs marked No, and jobs already delivered, are not listed."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
     remind: [["Renewals", soon(renew, REMIND.renew), `No renewals are due in the next ${REMIND.renew} days. Enter the dates in the Renewals section of each job.`], ["Quotations expiring", soon(quote, REMIND.quote), `No quotations expire in the next ${REMIND.quote} days.`], ["Payments due", soon(pay, REMIND.pay), `No payments are due in the next ${REMIND.pay} days.`], ["Follow-ups", soon(follow, REMIND.follow), `No follow-ups are due in the next ${REMIND.follow} days.`],
       // Listed for planning, but not counted as a reminder yet
       ["Later renewals", renew.filter(x => x.date > plus(REMIND.renew)).sort((a, b) => a.date.localeCompare(b.date)), `No renewals are entered beyond the next ${REMIND.renew} days.`, true]],
