@@ -13,6 +13,7 @@ const FIELDS = {
     ["contact_name","Contact name","text","wide"],["contact_phone","Contact phone","text","wide"]],
   "Quotation and PO": [["quote_no","Quotation no."],["quote_date","Quoted on","step"],["quote_valid_until","Valid until","date"],["follow_up_date","Next follow-up","date"],
     ["po_no","Client PO no."],["po_date","PO received on","step"]],
+  "Supplier PO": [["supplier_po","Supplier PO initiated","yesno"],["supplier_po_no","Supplier PO no.","text","wide"]],
   "Delivery to payment": [["delivery_date","Delivered on","step"],["installation_date","Installed on","step"],["completed_date","Completed on","step"],["invoice_no","Invoice no."],
     ["invoice_date","Invoiced on","step"],["invoice_amount","Invoice amount (SAR)","number"],["invoice_due_date","Payment due by","date"],["payment_date","Payment collected on","step"]],
   "Renewals": [["amc_due_date","AMC expiry","date"],["gmdss_due_date","GMDSS radio survey","date"],["vdr_due_date","VDR performance test","date"],["ais_due_date","AIS test","date"]],
@@ -167,7 +168,7 @@ function draw() {
 const STEP_REF = [ "job_no", "quote_no", "po_no", , , , "invoice_no" ];
 function stepCard(j) {
   return `<article class="job"><div class="jobhead"><div><button class="link" data-job="${j.id}">${esc(j.client)}</button>${j.vessel ? ", " + esc(j.vessel) : ""}<p class="hint">${esc([itemsOf(j).map(itemText).join(", "), j.port].filter(Boolean).join(". "))}${itemsOf(j).length || j.port ? ". " : ""}${sar(j.value_sar)}. Sales: ${esc(codeName(j.sales_code))}</p></div>${j.lost ? `<span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}</div>
-    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span></li>`).join("")}</ol>
+    <ol class="steps">${STAGES.map((s, i) => `<li class="${j.stage >= i ? "done" : ""}"><b>${s}</b><span>${j[STAGE_DATE[i]] ? nice(j[STAGE_DATE[i]]) : j.stage >= i ? "No date" : ""}</span><span>${esc(STEP_REF[i] ? j[STEP_REF[i]] : "")}</span>${i === 2 && j.stage >= 2 ? `<span>${j.supplier_po_no ? "Supplier PO " + esc(j.supplier_po_no) : j.supplier_po ? "Supplier PO raised" : "Supplier PO not raised"}</span>` : ""}</li>`).join("")}</ol>
     <p class="next">${alerts(j).map(a => `<span class="flag">${a}</span>`).join("") || (j.follow_up_date && j.stage < 7 && !j.lost ? "Next follow-up " + nice(j.follow_up_date) : `<span class="hint">Nothing due</span>`)}</p></article>`;
 }
 
@@ -178,10 +179,12 @@ function tasks(set) {
   const quote = live.filter(j => j.stage === 1 && j.quote_valid_until).map(j => ({ j, what: `Quotation ${j.quote_no || ""}`, date: j.quote_valid_until, amount: Number(j.value_sar) }));
   const pay = live.filter(owedJob).map(j => ({ j, what: j.invoice_date ? `Invoice ${j.invoice_no || ""}` : "Payment, not invoiced yet", date: j.invoice_due_date, amount: billed(j) }));
   const follow = live.filter(j => j.stage < 7 && j.follow_up_date).map(j => ({ j, what: `Follow-up, at ${STAGES[j.stage]}`, date: j.follow_up_date, amount: Number(j.value_sar) }));
+  const addDays = (d, n) => { const x = new Date(d + "T12:00"); x.setDate(x.getDate() + n); return iso(x); };
+  const supp = live.filter(j => j.stage === 2 && j.po_date && !j.supplier_po).map(j => ({ j, what: `Supplier PO not raised (client PO ${j.po_no || ""})`, date: addDays(j.po_date, 3), amount: Number(j.value_sar) }));
   const renew = live.flatMap(j => RENEW.filter(r => j[r]).map(r => ({ j, what: LABEL[r], date: j[r], amount: null })));
   const late = a => a.filter(x => x.date < t).sort((a, b) => a.date.localeCompare(b.date)), soon = (a, d) => a.filter(x => x.date >= t && x.date <= plus(d)).sort((a, b) => a.date.localeCompare(b.date));
   return {
-    overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
+    overdue: [["Quotations", late(quote), "No quotations are past their validity date."], ["Payments", late(pay), "No payments are overdue."], ["Supplier POs", late(supp), "Every won job has its supplier PO raised within 3 days."], ["Follow-ups", late(follow), "No follow-ups are overdue."], ["Renewals", late(renew), "No renewals are overdue."]],
     remind: [["Renewals", soon(renew, REMIND.renew), `No renewals are due in the next ${REMIND.renew} days. Enter the dates in the Renewals section of each job.`], ["Quotations expiring", soon(quote, REMIND.quote), `No quotations expire in the next ${REMIND.quote} days.`], ["Payments due", soon(pay, REMIND.pay), `No payments are due in the next ${REMIND.pay} days.`], ["Follow-ups", soon(follow, REMIND.follow), `No follow-ups are due in the next ${REMIND.follow} days.`],
       // Listed for planning, but not counted as a reminder yet
       ["Later renewals", renew.filter(x => x.date > plus(REMIND.renew)).sort((a, b) => a.date.localeCompare(b.date)), `No renewals are entered beyond the next ${REMIND.renew} days.`, true]],
@@ -386,6 +389,7 @@ function openJob(j) {
     const v = esc(j[name]);
     if (type === "code") return `<label>${label}<select name="${name}" ${admin() ? "" : "disabled"}>${codes.map(c => `<option value="${c.code}" ${c.code===j.sales_code?"selected":""}>${esc(codeName(c.code))}</option>`).join("")}</select></label>`;
     if (typeof list === "function") list = list();
+    if (type === "yesno") return `<label>${label}<select name="${name}"><option value=""></option>${[["true","Yes"],["false","No"]].map(([v,t]) => `<option value="${v}" ${String(j[name]) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
     const attr = type === "step" ? `type="date" max="${today()}"` : type === "number" ? `type="number" min="0" step="any"` : `type="${type}"`;
     return `<label class="${cls}">${label}<input name="${name}" ${attr} value="${v}" ${list ? `list="l_${name}"` : ""}>${list ? `<datalist id="l_${name}">${list.map(x => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}</label>`;
   };
@@ -419,6 +423,7 @@ function openJob(j) {
     if (badEl) { $("jobErr").textContent = `${LABEL[badEl.name]} is incomplete or not valid.`; badEl.focus(); return; }
     const rec = {};
     for (const c of FORM_COLS) { const el = f.elements[c]; rec[c] = c === "lost" ? el.checked : el.value.trim() || null; }
+    rec.supplier_po = rec.supplier_po_no ? true : rec.supplier_po === "true" ? true : rec.supplier_po === "false" ? false : null;
     if (!admin()) delete rec.sales_code;
     if (!rec.lost) rec.lost_reason = null;
     rec.value_sar = rec.value_sar || 0;
@@ -509,6 +514,7 @@ async function importCsv(file) {
     map.forEach((c, k) => { let v = (r[k] || "").trim().replace(/^'(?=[=+\-@])/, ""); if (!c || !v) return;
       if (c.endsWith("_date") || c === "quote_valid_until") { const d = readDate(v); if (!d) err = `can't read the date "${v}"`; v = d; }
       else if (c === "value_sar" || c === "quantity" || c === "invoice_amount") { v = Number(v.replace(/SAR|[,\s]/gi,"")); if (!(v >= 0)) err = `${LABEL[c]} isn't a number`; }
+      else if (c === "supplier_po") { if (/^(yes|y|true|1)$/i.test(v)) v = true; else if (/^(no|n|false|0)$/i.test(v)) v = false; else err = `can't read Supplier PO initiated "${v}"`; }
       else if (c === "lost") { if (/^(lost|yes|y|true|1)$/i.test(v)) v = true; else if (/^(no|n|false|0|won|open|pending|active)$/i.test(v)) v = false; else err = `can't read the outcome "${v}"`; }
       else if (c === "sales_code") { v = v.slice(0,4).toUpperCase(); if (!codes.some(x => x.code === v)) err = `unknown sales code "${v}"`; }
       else if (c === "items") { v = v.split("\n").filter(l => l.trim()).map(l => { const [equipment, product, q, p] = l.split("|").map(x => x.trim()), n = x => x ? Number(x.replace(/SAR|[,\s]/gi, "")) : null;
