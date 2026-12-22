@@ -160,8 +160,22 @@ function draw() {
   $("list").innerHTML = !list.length ? `<p class="empty">${jobs.length ? "No jobs match these filters." : "No jobs yet. Use New inquiry to add the first one."}</p>` : view === "steps" ? list.map(stepCard).join("") :
     `<table><thead><tr><th>Client</th><th>Vessel and port</th><th>Equipment</th><th>Sales code</th><th>Inquiry date</th><th>Stage</th><th class="num">Value</th></tr></thead><tbody>` +
     list.map(j => `<tr><td><button data-job="${j.id}">${esc(j.client)}</button><small>${esc(j.job_no)}</small></td><td>${esc(j.vessel)}<small>${esc(j.port)}</small></td>
-      <td>${itemsOf(j).slice(0, 3).map(i => `${esc(i.equipment)}<small>${esc(i.product)}${i.quantity != null ? " × " + esc(i.quantity) : ""}</small>`).join("")}${itemsOf(j).length > 3 ? `<small>and ${itemsOf(j).length - 3} more</small>` : ""}</td><td>${esc(codeName(j.sales_code))}</td><td>${nice(j.inquiry_date)}</td>
+      <td>${itemsOf(j).slice(0, 3).map(i => `${esc(i.equipment)}<small>${esc(i.product)}${i.quantity != null ? " × " + esc(i.quantity) : ""}</small>`).join("")}${itemsOf(j).length > 3 ? `<small>and ${itemsOf(j).length - 3} more</small>` : ""}</td><td>${assignCell(j)}</td><td>${nice(j.inquiry_date)}</td>
       <td>${STAGES[j.stage]}${j.lost ? ` <span class="isLost">Lost: ${esc(j.lost_reason)}</span>` : ""}${alerts(j).map(a => `<span class="flag">${a}</span>`).join("")}</td><td class="num">${sar(j.value_sar)}</td></tr>`).join("") + "</tbody></table>";
+}
+
+// Management can hand a job to any sales code straight from a list.
+function assignCell(j, short) {
+  if (!admin()) return esc(short ? j.sales_code : codeName(j.sales_code));
+  return `<select class="assign" data-assign="${j.id}" aria-label="Assign ${esc(j.client)} to">${codes.map(c => `<option value="${esc(c.code)}" ${c.code === j.sales_code ? "selected" : ""}>${esc(short ? c.code + " " + c.name : codeName(c.code))}</option>`).join("")}</select>`;
+}
+async function assign(sel) {
+  const j = jobs.find(x => x.id === sel.dataset.assign); if (!j || sel.value === j.sales_code) return;
+  if (!confirm(`Assign ${j.client} to ${codeName(sel.value)}? ${codeName(j.sales_code)} will no longer see it unless they are Management.`)) { sel.value = j.sales_code; return; }
+  sel.disabled = true;
+  const { data, error } = await db.from("jobs").update({ sales_code: sel.value }).eq("id", j.id).eq("updated_at", j.updated_at).select();
+  if (error) say(friendly(error)); else if (!data.length) say("Someone else changed that job just now, so it wasn't reassigned. Try again."); else say("");
+  await load();
 }
 
 // One job as a line of steps
@@ -201,7 +215,7 @@ function drawTaskBox() {
   $("boxHead").innerHTML = `<h2>${od ? "Overdue" : "Reminders"}: ${name.toLowerCase()}, ${list.length}${money ? ", " + sar(sum(list, x => x.amount || 0)) : ""}</h2>` + filterNote();
   $("boxTabs").innerHTML = secs.map((s, i) => `<button data-tab="${i}" aria-pressed="${i === box.tab}">${s[0]} (${s[1].length})</button>`).join("");
   $("boxBody").innerHTML = !list.length ? `<p class="empty">${none}</p>` : `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Contact</th><th>What</th>${money ? `<th class="num">Amount</th>` : ""}<th>Due</th><th>${od ? "Overdue by" : "Due in"}</th></tr></thead><tbody>` + list.map(x => { const d = Math.abs(days(x.date, t));
-    return `<tr><td><button data-job="${x.j.id}">${esc(x.j.client)}</button></td>` + [["Vessel", esc(x.j.vessel)], ["Sales", esc(x.j.sales_code)], ["Contact", esc([x.j.contact_name, x.j.contact_phone].filter(Boolean).join(", "))], ["What", esc(x.what)], ...(money ? [["Amount", sar(x.amount || 0)]] : []), ["Due", `<span class="nowrap">${nice(x.date)}</span>`],
+    return `<tr><td><button data-job="${x.j.id}">${esc(x.j.client)}</button></td>` + [["Vessel", esc(x.j.vessel)], ["Sales", assignCell(x.j, true)], ["Contact", esc([x.j.contact_name, x.j.contact_phone].filter(Boolean).join(", "))], ["What", esc(x.what)], ...(money ? [["Amount", sar(x.amount || 0)]] : []), ["Due", `<span class="nowrap">${nice(x.date)}</span>`],
       [od ? "Overdue by" : "Due in", `<span class="nowrap${od ? d >= 30 ? " isLost" : " flag" : ""}">${!od && !d ? "Today" : count(d, "day")}${od && d >= 30 ? ` (${d >= 90 ? 90 : d >= 60 ? 60 : 30}+)` : ""}</span>`]].map(([l, v]) => `<td data-l="${l}"${l === "Amount" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>"; }).join("") + "</tbody></table>";
 }
 function filterNote() {
@@ -223,7 +237,7 @@ function drawBox() {
   $("boxTabs").innerHTML = n < 0 ? "" : `<button data-now="" aria-pressed="${!now}">All that reached this stage (${all.length})</button><button data-now="1" aria-pressed="${now}">At this stage now (${here.length})</button>`;
   $("boxBody").innerHTML = !list.length ? `<p class="empty">No jobs to show.</p>` :
     `<table><thead><tr><th>Client</th><th>Vessel</th><th>Sales</th><th>Port</th><th>Equipment</th><th class="num">Value</th><th>Current stage</th><th>${head}</th></tr></thead><tbody>` + list.map(j =>
-    `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", esc(j.sales_code)], ["Port", esc(j.port)], ["Equipment", esc(equipList(j))], ["Value", sar(j.value_sar)],
+    `<tr><td><button data-job="${j.id}">${esc(j.client)}</button></td>` + [["Vessel", esc(j.vessel)], ["Sales", assignCell(j, true)], ["Port", esc(j.port)], ["Equipment", esc(equipList(j))], ["Value", sar(j.value_sar)],
       ["Current stage", STAGES[j.stage] + (j.lost ? ` <span class="isLost">(Lost: ${esc(j.lost_reason)})</span>` : "")], [head, `<span class="nowrap">${nice(j[key])}</span>`]]
       .map(([l, v]) => `<td data-l="${l}"${l === "Value" ? ' class="num"' : ""}>${v}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
 }
@@ -597,6 +611,7 @@ function init() {
   for (const id of ["fCode","fMonth"]) $(id).onchange = draw;
   $("fBasis").onchange = () => { $("fMonth").value = ""; draw(); };
   $("fText").oninput = draw;
+  document.addEventListener("change", e => { const a = e.target.closest("[data-assign]"); if (a) assign(a); });
   document.addEventListener("click", e => {
     const p = e.target.closest("[data-pick]"), j = e.target.closest("[data-job]");
     const tab = e.target.closest("[data-now]"), cl = e.target.closest("[data-client]");
